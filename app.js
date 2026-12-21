@@ -633,7 +633,23 @@ function openViewer(src) { $('viewerImg').src = src; $('viewer').showModal(); }
 $('viewerClose').addEventListener('click', function () { $('viewer').close(); });
 
 // 대문: 동아리 반다나 두 장 중 하나
-$('hero').style.backgroundImage = 'url(img/hero-' + (1 + Math.floor(Math.random() * 2)) + '.jpg)';
+// 대문: 크리스마스 시즌(12/1~1/6)에는 트리 영상·사진, 그 밖에는 동아리 반다나 두 장 중 하나
+(function () {
+  var d = new Date(), m = d.getMonth() + 1, xmas = m === 12 || (m === 1 && d.getDate() <= 6);
+  var hero = $('hero');
+  if (!xmas) { hero.style.backgroundImage = 'url(img/hero-' + (1 + Math.floor(Math.random() * 2)) + '.jpg)'; return; }
+  hero.classList.add('xmas');
+  if (Math.random() < 0.5) { hero.style.backgroundImage = 'url(img/xmas-photo.jpg)'; }
+  else {
+    hero.style.backgroundImage = 'url(img/xmas-poster.jpg)';
+    var v = document.createElement('video');
+    v.src = 'img/xmas-hero.mp4'; v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.poster = 'img/xmas-poster.jpg';
+    v.className = 'hero-video';
+    hero.insertBefore(v, hero.firstChild);
+    var p = v.play(); if (p && p.catch) p.catch(function () {});
+  }
+  hero.querySelector('.hero-cap b').textContent = 'Merry Christmas, Summit! 🎄';
+})();
 if (API.demo()) { $('modeBar').textContent = '체험 모드: 이 기기에만 저장돼요 (구글 연결 전)'; $('modeBar').classList.remove('hidden'); }
 fillNotice(null);
 load();
