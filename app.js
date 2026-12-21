@@ -1,0 +1,639 @@
+'use strict';
+/* Hanwha Vision Summit — 정상회담 산행·영수증 정리
+ * 화면: GitHub Pages / 저장: 구글 Apps Script → 구글 시트 + 드라이브
+ * window.API_URL 이 비어 있으면 체험 모드(이 기기 브라우저에만 저장)로 동작합니다. */
+
+var $ = function (id) { return document.getElementById(id); };
+var DEFAULT_SETTINGS = { club: '한화비전 등산동아리 정상회담', writer: '', approvers: '담당,총무,회장', categories: '식사,음료·간식,버스·교통,입장료,기타' };
+var PAYMENTS = ['동아리카드', '법인카드', '현금', '계좌이체', '개인카드'];
+var MAX_PHOTOS = 3;
+
+var S = {
+  month: ym(new Date()),
+  data: { settings: Object.assign({}, DEFAULT_SETTINGS), members: [], trips: [], receipts: [] },
+  page: 'home',
+  items: [],          // 입력 중인 영수증
+  pay: PAYMENTS[0],
+  editTrip: null, editRec: null, tdPhotos: [], tdNew: []
+};
+var imgCache = {};
+
+/* ---------------- 유틸 ---------------- */
+function ym(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+function ymd(d) { return ym(d) + '-' + String(d.getDate()).padStart(2, '0'); }
+function parseD(s) { var p = String(s).split('-'); return new Date(+p[0], p[1] - 1, +p[2]); }
+function shiftMonth(m, k) { var p = m.split('-'); return ym(new Date(+p[0], p[1] - 1 + k, 1)); }
+function fmtD(s) { if (!s) return ''; var d = parseD(s); return (d.getMonth() + 1) + '/' + d.getDate() + '(' + '일월화수목금토'[d.getDay()] + ')'; }
+function won(n) { return (Number(n) || 0).toLocaleString('ko-KR'); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function list(s) { return String(s || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function daysUntil(s) { var t = new Date(); t.setHours(0, 0, 0, 0); return Math.round((parseD(s) - t) / 86400000); }
+function toast(msg) { var t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('on'); }, 2400); }
+function busy(on, text) { $('busy').classList.toggle('hidden', !on); if (text) $('busyText').textContent = text; }
+function settings() { return Object.assign({}, DEFAULT_SETTINGS, S.data.settings || {}); }
+function memberNames() { return (S.data.members || []).map(function (m) { return m.name; }); }
+
+// 사진 줄이기: 긴 변 1600px JPEG (휴대폰 사진 방향은 브라우저가 바로 세워 줌)
+function shrink(file, max, q) {
+  max = max || 1600; q = q || 0.78;
+  return new Promise(function (res, rej) {
+    var url = URL.createObjectURL(file), im = new Image();
+    im.onload = function () {
+      var k = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+      var c = document.createElement('canvas');
+      c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+      var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+      x.drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', q));
+    };
+    im.onerror = function () { URL.revokeObjectURL(url); rej(new Error('사진을 읽을 수 없어요')); };
+    im.src = url;
+  });
+}
+var b64 = function (dataUrl) { return String(dataUrl).split(',')[1]; };
+
+/* ---------------- 저장소: 서버(Apps Script) 또는 체험 모드 ---------------- */
+var Server = {
+  key: function () { return localStorage.getItem('summit-key') || ''; },
+  get: function (params) {
+    params.key = this.key(); params.t = Date.now();
+    var q = Object.keys(params).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
+    return fetch(window.API_URL + '?' + q).then(function (r) { return r.json(); }).then(chk);
+  },
+  post: function (body) {
+    body.key = this.key();
+    return fetch(window.API_URL, { method: 'POST', body: JSON.stringify(body) }).then(function (r) { return r.json(); }).then(chk);
+  },
+  data: function (month) { return this.get({ api: 'data', month: month }); },
+  img: function (id) { return this.get({ api: 'img', id: id }).then(function (d) { return 'data:' + (d.mime || 'image/jpeg') + ';base64,' + d.data; }); },
+  call: function (api, payload) { return this.post(Object.assign({ api: api, month: S.month }, payload)); }
+};
+function chk(d) { if (!d || d.error) throw new Error((d && d.error) || '응답이 없어요'); return d; }
+
+// 체험 모드: IndexedDB 한 칸에 모두 저장
+var Demo = (function () {
+  var dbp;
+  function db() {
+    if (!dbp) dbp = new Promise(function (res, rej) {
+      var r = indexedDB.open('summit-demo', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('kv'); };
+      r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); };
+    });
+    return dbp;
+  }
+  function kv(mode, fn) { return db().then(function (d) { return new Promise(function (res, rej) { var t = d.transaction('kv', mode), s = t.objectStore('kv'), r = fn(s); t.oncomplete = function () { res(r && r.result); }; t.onerror = function () { rej(t.error); }; }); }); }
+  function getK(k) { return kv('readonly', function (s) { return s.get(k); }); }
+  function setK(k, v) { return kv('readwrite', function (s) { s.put(v, k); }); }
+  function delK(k) { return kv('readwrite', function (s) { s.delete(k); }); }
+  function all() { return getK('db').then(function (d) { return d || { settings: Object.assign({}, DEFAULT_SETTINGS), members: [], trips: [], receipts: [] }; }); }
+  function view(d, month) {
+    var trips = d.trips.filter(function (t) { return String(t.date).slice(0, 7) === month; });
+    var ids = trips.map(function (t) { return t.id; });
+    return { settings: d.settings, members: d.members, trips: trips, receipts: d.receipts.filter(function (r) { return ids.indexOf(r.tripId) >= 0; }), upcoming: d.trips.filter(function (t) { return t.status === '공지' && daysUntil(t.date) >= 0; }) };
+  }
+  function saveImg(dataUrl) { var id = 'demo-' + uid(); return setK('img:' + id, dataUrl).then(function () { return id; }); }
+  return {
+    data: function (month) { return all().then(function (d) { return view(d, month); }); },
+    img: function (id) { return getK('img:' + id); },
+    call: function (api, p) {
+      return all().then(function (d) {
+        var job = Promise.resolve();
+        if (api === 'saveTrip') {
+          var t = p.trip; if (!t.id) t.id = uid();
+          var i = d.trips.findIndex(function (x) { return x.id === t.id; });
+          if (i >= 0) d.trips[i] = Object.assign(d.trips[i], t); else d.trips.push(Object.assign({ photos: [], status: '공지' }, t));
+          job = Promise.all((p.newPhotos || []).map(saveImg)).then(function (ids) {
+            var tt = d.trips.find(function (x) { return x.id === t.id; });
+            tt.photos = (tt.photos || []).concat(ids).slice(0, MAX_PHOTOS);
+          });
+        } else if (api === 'deleteTrip') {
+          d.trips = d.trips.filter(function (x) { return x.id !== p.id; });
+          d.receipts = d.receipts.filter(function (r) { return r.tripId !== p.id; });
+        } else if (api === 'saveReceipts') {
+          job = Promise.all(p.items.map(function (it) {
+            return (it.image ? saveImg('data:image/jpeg;base64,' + it.image) : Promise.resolve('')).then(function (imgId) {
+              var r = Object.assign({}, it); delete r.image; r.id = uid(); r.tripId = p.tripId; r.photoId = imgId; d.receipts.push(r);
+            });
+          }));
+        } else if (api === 'updateReceipt') {
+          var j = d.receipts.findIndex(function (x) { return x.id === p.receipt.id; }); if (j >= 0) Object.assign(d.receipts[j], p.receipt);
+        } else if (api === 'deleteReceipt') {
+          d.receipts = d.receipts.filter(function (x) { return x.id !== p.id; });
+        } else if (api === 'saveSettings') {
+          if (p.settings) d.settings = p.settings; if (p.members) d.members = p.members;
+        } else if (api === 'ocr') {
+          return Promise.reject(new Error('체험 모드에서는 글자 읽기가 안 돼요. 직접 입력해 주세요.'));
+        }
+        return job.then(function () { return setK('db', d); }).then(function () { return view(d, p.month || S.month); });
+      });
+    }
+  };
+})();
+
+var API = { demo: function () { return !window.API_URL; } };
+API.data = function (m) { return API.demo() ? Demo.data(m) : Server.data(m); };
+API.call = function (a, p) { p = p || {}; p.month = p.month || S.month; return API.demo() ? Demo.call(a, p) : Server.call(a, p); };
+API.img = function (id) {
+  if (!id) return Promise.resolve('');
+  if (imgCache[id]) return Promise.resolve(imgCache[id]);
+  return (API.demo() ? Demo.img(id) : Server.img(id)).then(function (src) { imgCache[id] = src || ''; return imgCache[id]; }).catch(function () { return ''; });
+};
+
+/* ---------------- 불러오기 ---------------- */
+function load() {
+  $('monthLabel').textContent = S.month.replace('-', '년 ') + '월';
+  if (!API.demo() && !Server.key()) { go('settings'); toast('설정에서 총무 비밀번호를 먼저 넣어 주세요'); return Promise.resolve(); }
+  busy(true, '불러오는 중…');
+  return API.data(S.month).then(function (d) { apply(d); }).catch(function (e) { toast('불러오기 실패: ' + e.message); }).then(function () { busy(false); });
+}
+function apply(d) {
+  if (!d) return;
+  S.data = { settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {}), members: d.members || [], trips: (d.trips || []).slice().sort(byDate), receipts: (d.receipts || []).slice().sort(byDate), upcoming: d.upcoming || [] };
+  renderAll();
+}
+function byDate(a, b) { return String(a.date).localeCompare(String(b.date)); }
+function renderAll() { renderHome(); renderNoticeList(); fillSelects(); renderReceiptItems(); if (S.page === 'report') renderReport(); if (S.page === 'settings') renderSettings(); }
+
+/* ---------------- 홈 ---------------- */
+function renderHome() {
+  var trips = S.data.trips, recs = S.data.receipts;
+  var total = recs.reduce(function (s, r) { return s + (+r.amount || 0); }, 0);
+  var noImg = recs.filter(function (r) { return !r.photoId; }).length;
+  $('heroSub').textContent = settings().club + ' · ' + S.month.replace('-', '년 ') + '월 산행 ' + trips.length + '회';
+  $('stats').innerHTML =
+    '<div class="stat"><div class="v">' + trips.length + '회</div><div class="l">산행</div></div>' +
+    '<div class="stat"><div class="v">' + recs.length + '건</div><div class="l">영수증' + (noImg ? ' · 사진없음 ' + noImg : '') + '</div></div>' +
+    '<div class="stat"><div class="v">' + won(total) + '</div><div class="l">지출 합계(원)</div></div>';
+
+  // 3일 전 공지 알림
+  var up = (S.data.upcoming || []).concat(trips.filter(function (t) { return t.status === '공지'; }))
+    .filter(function (t, i, a) { return daysUntil(t.date) >= 0 && a.findIndex(function (x) { return x.id === t.id; }) === i; }).sort(byDate);
+  // 대시보드: 3일 전 공지가 올라온 산행을 글자 목록으로
+  var al;
+  if (up.length) {
+    al = '<div class="board"><div class="board-t">📢 다가오는 산행</div>' + up.map(function (n) {
+      var dd = daysUntil(n.date);
+      return '<div class="board-r"><span class="dd' + (dd <= 3 ? ' soon' : '') + '">' + (dd === 0 ? 'D-DAY' : 'D-' + dd) + '</span>' +
+        '<span class="bt"><span><b>' + esc(n.leader || '대표 미정') + '</b> 님 대표 · <b>' + esc(n.mountain) + '</b> 산행 예정</span>' +
+        '<small>' + esc(fmtD(n.date)) + ' ' + esc(n.meetTime || '') + ' · ' + esc(n.meetPlace || '집결지 미정') + '</small></span></div>';
+    }).join('') + '</div>';
+  } else {
+    al = '<div class="alert">📢 아직 다음 산행 공지가 없어요. 산행 <b>3일 전</b>까지 <a href="#" data-go="notice">공지</a>를 올려 주세요.</div>';
+  }
+  $('noticeAlert').innerHTML = al;
+
+  var box = $('tripList');
+  if (!trips.length) { box.innerHTML = '<div class="card empty">이번 달 산행이 아직 없어요.<br>공지 탭에서 산행을 먼저 등록해 주세요.</div>'; return; }
+  box.innerHTML = trips.map(function (t) {
+    var rs = recs.filter(function (r) { return r.tripId === t.id; });
+    var sub = rs.reduce(function (s, r) { return s + (+r.amount || 0); }, 0);
+    var dd = daysUntil(t.date);
+    var badge = t.status === '완료' ? '<span class="badge done">완료</span>' : (dd >= 0 ? '<span class="badge dday">' + (dd === 0 ? 'D-DAY' : 'D-' + dd) + '</span>' : '<span class="badge notice">마무리 필요</span>');
+    return '<div class="card" data-trip="' + esc(t.id) + '">' +
+      '<div class="trip-head"><div><h3>' + esc(fmtD(t.date)) + ' ' + esc(t.mountain) + ' ' + badge + '</h3>' +
+      '<div class="trip-meta">대표자 ' + esc(t.leader || '-') + ' · ' + (t.headcount ? esc(t.headcount) + '명' : '인원 미정') + (t.course ? '<br>' + esc(t.course) : '') + '</div></div>' +
+      '<div class="amt">' + won(sub) + '원</div></div>' +
+      (rs.length ? '<div class="rlist">' + rs.map(function (r) {
+        return '<div class="ritem" data-rec="' + esc(r.id) + '"><div class="thumb-ph" data-img="' + esc(r.photoId || '') + '"></div><div class="rt"><div>' + esc(r.vendor || r.category) + ' <small>' + esc(r.category) + '</small></div><small>' + esc(fmtD(r.date)) + ' · ' + (r.usage === '개인' ? '혼자' : esc(r.people || '?') + '명') + ' · ' + esc(r.payer || '') + ' · ' + esc(r.payment || '') + '</small></div><div class="amt">' + won(r.amount) + '</div>' + (r.photoId ? '' : '<span class="badge warn">사진없음</span>') + '</div>';
+      }).join('') + '</div>' : '') +
+      ((t.photos || []).length ? '<div class="thumbs">' + t.photos.map(function (p) { return '<div class="thumb-ph" data-img="' + esc(p) + '"></div>'; }).join('') + '</div>' : '') +
+      '<div class="trip-actions"><button data-act="addRec">📸 영수증 넣기</button><button data-act="finish">✅ 산행 마무리</button><button data-act="editNotice">✏️ 공지 수정</button>' +
+      (t.youtube ? '<button data-act="yt">▶ 영상 보기</button>' : '') + '</div></div>';
+  }).join('');
+  hydrateThumbs(box);
+}
+function hydrateThumbs(root) {
+  root.querySelectorAll('.thumb-ph[data-img]').forEach(function (el) {
+    var id = el.getAttribute('data-img'); if (!id) return;
+    API.img(id).then(function (src) {
+      if (!src) return;
+      var im = new Image(); im.src = src; im.alt = ''; im.className = el.className; im.setAttribute('data-full', '1');
+      im.addEventListener('click', function (e) { e.stopPropagation(); openViewer(src); });
+      el.replaceWith(im);
+    });
+  });
+}
+$('tripList').addEventListener('click', function (e) {
+  var card = e.target.closest('[data-trip]'); if (!card) return;
+  var t = S.data.trips.find(function (x) { return x.id === card.getAttribute('data-trip'); }); if (!t) return;
+  var rec = e.target.closest('[data-rec]');
+  if (rec) return openRec(S.data.receipts.find(function (r) { return r.id === rec.getAttribute('data-rec'); }));
+  var act = e.target.getAttribute('data-act');
+  if (act === 'addRec') { go('add'); $('r-trip').value = t.id; }
+  else if (act === 'finish') openTrip(t);
+  else if (act === 'editNotice') { go('notice'); fillNotice(t); }
+  else if (act === 'yt') window.open(t.youtube, '_blank', 'noopener');
+});
+document.addEventListener('click', function (e) { var g = e.target.closest('[data-go]'); if (g) { e.preventDefault(); go(g.getAttribute('data-go')); } });
+
+/* ---------------- 공지 ---------------- */
+function nextSaturdays() {
+  var out = [], d = new Date(); d.setHours(0, 0, 0, 0);
+  for (var i = 0; i < 21 && out.length < 3; i++) { var x = new Date(d.getTime() + i * 86400000); if (x.getDay() === 6 || x.getDay() === 0) out.push(x); }
+  return out;
+}
+function renderNoticeDates() {
+  $('n-dates').innerHTML = nextSaturdays().map(function (d) { var s = ymd(d); return '<button class="chip" data-d="' + s + '">' + fmtD(s) + '</button>'; }).join('');
+}
+$('n-dates').addEventListener('click', function (e) { var d = e.target.getAttribute('data-d'); if (d) { $('n-date').value = d; autoDeadline(); } });
+$('n-date').addEventListener('change', autoDeadline);
+function autoDeadline() { if (!$('n-date').value) return; var d = parseD($('n-date').value); d.setDate(d.getDate() - 1); $('n-deadline').value = ymd(d); }
+function fillNotice(t) {
+  $('n-id').value = t ? t.id : '';
+  $('n-date').value = t ? t.date : ''; $('n-mountain').value = t ? t.mountain || '' : ''; $('n-course').value = t ? t.course || '' : '';
+  $('n-time').value = t ? t.meetTime || '09:00' : '09:00'; $('n-place').value = t ? t.meetPlace || '' : '';
+  setName('n-leader', t ? t.leader : ''); $('n-prep').value = t ? t.prep || '' : ''; $('n-fee').value = t ? t.fee || '' : '';
+  $('n-deadline').value = t ? t.deadline || '' : ''; $('n-memo').value = t ? t.memo || '' : '';
+  $('n-save').textContent = t ? '공지 수정 저장' : '공지 저장하기';
+  $('n-cancel').classList.toggle('hidden', !t);
+  if (t) showPreview(t); else $('n-preview-card').classList.add('hidden');
+  window.scrollTo(0, 0);
+}
+function noticeText(t) {
+  var s = settings();
+  var L = ['⛰️ [' + (s.club || '정상회담') + '] 산행 공지', '',
+    '📅 일시: ' + fmtD(t.date) + ' ' + (t.meetTime || ''),
+    '📍 집결: ' + (t.meetPlace || '-'),
+    '🏔️ 산/코스: ' + t.mountain + (t.course ? ' (' + t.course + ')' : ''),
+    '🙋 대표자: ' + (t.leader || '-')];
+  if (t.prep) L.push('🎒 준비물: ' + t.prep);
+  if (t.fee) L.push('💰 회비: ' + t.fee);
+  if (t.deadline) L.push('⏰ 신청 마감: ' + fmtD(t.deadline) + '까지 댓글로 참가 표시 부탁드려요');
+  if (t.memo) L.push('📝 ' + t.memo);
+  L.push('', 'Meet at the Summit! 🙌', '▶ 지난 산행 영상: youtube.com/@summitmeeting');
+  return L.join('\n');
+}
+function showPreview(t) { $('n-preview').textContent = noticeText(t); $('n-preview-card').classList.remove('hidden'); }
+$('n-save').addEventListener('click', function () {
+  var t = { id: $('n-id').value || '', date: $('n-date').value, mountain: $('n-mountain').value.trim(), course: $('n-course').value.trim(),
+    meetTime: $('n-time').value, meetPlace: $('n-place').value.trim(), leader: getName('n-leader'), prep: $('n-prep').value.trim(),
+    fee: $('n-fee').value.trim(), deadline: $('n-deadline').value, memo: $('n-memo').value.trim() };
+  if (!t.date) return toast('산행 날짜를 넣어 주세요');
+  if (!t.mountain) return toast('산 이름을 넣어 주세요');
+  if (!t.leader) return toast('대표자를 골라 주세요');
+  var old = S.data.trips.find(function (x) { return x.id === t.id; });
+  if (!old) t.status = '공지';
+  busy(true, '공지 저장 중…');
+  var month = t.date.slice(0, 7);
+  API.call('saveTrip', { trip: t, month: month }).then(function (d) {
+    if (month !== S.month) { S.month = month; return load().then(function () { return d; }); }
+    apply(d); return d;
+  }).then(function () {
+    var saved = S.data.trips.find(function (x) { return x.date === t.date && x.mountain === t.mountain; }) || t;
+    fillNotice(null); showPreview(saved); toast('공지를 저장했어요. 아래 문구를 단톡방에 올려 주세요');
+    $('n-preview-card').scrollIntoView({ behavior: 'smooth' });
+  }).catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
+});
+$('n-cancel').addEventListener('click', function () { fillNotice(null); });
+$('n-copy').addEventListener('click', function () {
+  var txt = $('n-preview').textContent;
+  (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () { toast('복사했어요. 단톡방에 붙여 넣어 주세요'); }, function () {
+    var r = document.createRange(); r.selectNodeContents($('n-preview')); var sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); toast('문구를 길게 눌러 복사해 주세요');
+  });
+});
+$('n-share').addEventListener('click', function () {
+  var txt = $('n-preview').textContent;
+  if (navigator.share) navigator.share({ text: txt }).catch(function () {}); else $('n-copy').click();
+});
+function renderNoticeList() {
+  var ts = S.data.trips;
+  $('n-list').innerHTML = ts.length ? ts.map(function (t) {
+    return '<div class="nrow" data-id="' + esc(t.id) + '"><span>' + esc(fmtD(t.date)) + ' ' + esc(t.mountain) + ' <span class="mut">· ' + esc(t.leader || '') + '</span></span>' +
+      (t.status === '완료' ? '<span class="badge done">완료</span>' : '<span class="badge notice">공지</span>') + '</div>';
+  }).join('') : '<div class="empty">이번 달 공지가 없어요</div>';
+}
+$('n-list').addEventListener('click', function (e) { var r = e.target.closest('[data-id]'); if (r) fillNotice(S.data.trips.find(function (t) { return t.id === r.getAttribute('data-id'); })); });
+
+/* ---------------- 이름 고르기 (지구한바퀴 방식) ---------------- */
+function nameOptions(cur) {
+  var names = memberNames(); if (cur && names.indexOf(cur) < 0) names.push(cur);
+  return '<option value="">이름 선택</option>' + names.map(function (n) { return '<option' + (n === cur ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '<option value="__new">+ 새 이름 입력</option>';
+}
+function setName(id, cur) { var sel = $(id); sel.innerHTML = nameOptions(cur); var nw = $(id + '-new'); if (nw) { nw.classList.add('hidden'); nw.value = ''; } }
+function getName(id) { var v = $(id).value; if (v === '__new') return ($(id + '-new').value || '').trim(); return v; }
+document.querySelectorAll('.name-select').forEach(function (sel) {
+  sel.addEventListener('change', function () { var nw = $(sel.id + '-new'); if (nw) { nw.classList.toggle('hidden', sel.value !== '__new'); if (sel.value === '__new') nw.focus(); } });
+});
+function fillSelects() {
+  var keepL = getName('n-leader'), keepP = getName('r-payer') || localStorage.getItem('summit-payer') || '';
+  setName('n-leader', keepL); setName('r-payer', keepP);
+  var cur = $('r-trip').value;
+  var trips = S.data.trips.slice();
+  (S.data.upcoming || []).forEach(function (u) { if (!trips.find(function (t) { return t.id === u.id; })) trips.push(u); });
+  $('r-trip').innerHTML = trips.length ? trips.sort(byDate).map(function (t) { return '<option value="' + esc(t.id) + '">' + esc(fmtD(t.date) + ' ' + t.mountain) + '</option>'; }).join('') : '<option value="">먼저 공지 탭에서 산행을 등록해 주세요</option>';
+  if (cur && trips.find(function (t) { return t.id === cur; })) $('r-trip').value = cur;
+  else { var past = trips.filter(function (t) { return daysUntil(t.date) <= 0; }); if (past.length) $('r-trip').value = past[past.length - 1].id; }
+  $('r-pay').innerHTML = PAYMENTS.map(function (p) { return '<button class="chip' + (p === S.pay ? ' on' : '') + '" data-p="' + p + '">' + p + '</button>'; }).join('');
+  renderNoticeDates();
+}
+$('r-pay').addEventListener('click', function (e) { var p = e.target.getAttribute('data-p'); if (p) { S.pay = p; fillSelects(); } });
+
+/* ---------------- 영수증 입력 ---------------- */
+$('r-pick').addEventListener('click', function () { $('r-file').click(); });
+$('r-file').addEventListener('change', function () { addFiles(this.files); this.value = ''; });
+$('r-manual').addEventListener('click', function () { S.items.push(newItem(null)); renderReceiptItems(); });
+function newItem(src) {
+  var t = S.data.trips.find(function (x) { return x.id === $('r-trip').value; });
+  return { id: uid(), src: src, date: t ? t.date : ymd(new Date()), category: list(settings().categories)[0] || '식사', vendor: '', desc: '', amount: '', usage: '단체', people: t && t.headcount ? t.headcount : '', ok: false, state: src ? 'reading' : 'manual' };
+}
+function addFiles(files) {
+  Array.prototype.forEach.call(files, function (f) {
+    shrink(f).then(function (src) {
+      var it = newItem(src); S.items.push(it); renderReceiptItems();
+      if (API.demo()) { it.state = 'manual'; renderReceiptItems(); return; }
+      API.call('ocr', { image: b64(src) }).then(function (d) {
+        var p = parseReceipt(d.text || '');
+        if (p.amount) it.amount = p.amount; if (p.date) it.date = p.date; if (p.vendor) it.vendor = p.vendor;
+        var g = guessCategory(d.text || '', p.vendor); if (g) it.category = g;
+        it.state = p.amount ? 'read' : 'unread';
+      }).catch(function () { it.state = 'unread'; }).then(renderReceiptItems);
+    }).catch(function (e) { toast(e.message); });
+  });
+}
+// 영수증 글자에서 금액·날짜·상호 찾기
+function parseReceipt(text) {
+  var lines = String(text).split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+  var num = function (s) { var m = String(s).replace(/\s/g, '').match(/(\d{1,3}(,\d{3})+|\d{3,8})(원)?/g); return m ? m.map(function (x) { return +x.replace(/[,원]/g, ''); }) : []; };
+  var amount = 0, keys = /(합\s*계|총\s*액|총\s*금\s*액|결\s*제\s*금\s*액|받을\s*금액|판매\s*금액|승인\s*금액|청구\s*금액|TOTAL)/i;
+  for (var i = 0; i < lines.length && !amount; i++) {
+    if (keys.test(lines[i])) {
+      var ns = num(lines[i]).concat(num(lines[i + 1] || '')).filter(function (n) { return n >= 100 && n < 10000000; });
+      if (ns.length) amount = Math.max.apply(null, ns);
+    }
+  }
+  if (!amount) {
+    var all = []; lines.forEach(function (l) { if (!/(전화|TEL|사업자|번호|카드|승인번호|\d{2,4}-\d{2,4}-\d{4})/i.test(l)) all = all.concat(num(l).filter(function (n) { return n >= 100 && n < 5000000 && n % 10 === 0; })); });
+    if (all.length) amount = Math.max.apply(null, all);
+  }
+  var date = '', re = /(20\d{2}|\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})(?!\d)/g, dm;
+  while (!date && (dm = re.exec(String(text)))) { var y = +dm[1]; if (y < 100) y += 2000; var mo = +dm[2], dd = +dm[3]; if (y >= 2020 && y <= 2099 && mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31) date = y + '-' + String(mo).padStart(2, '0') + '-' + String(dd).padStart(2, '0'); }
+  var vendor = '';
+  for (var k = 0; k < lines.length; k++) {
+    var m = lines[k].match(/(상\s*호|가맹점명?|매장명)\s*[:：]?\s*(.+)/);
+    if (m && m[2].trim().length > 1) { vendor = m[2].trim(); break; }
+  }
+  if (!vendor) vendor = (lines.find(function (l) { return /[가-힣A-Za-z]{2,}/.test(l) && !/(영수증|receipt|고객|매출|카드|전표|사업자|주소|전화)/i.test(l); }) || '');
+  return { amount: amount, date: date, vendor: vendor.slice(0, 30) };
+}
+// 영수증 글자로 항목 짐작: 버스·교통 / 음료·간식 / 식사 / 입장료
+function guessCategory(text, vendor) {
+  var cats = list(settings().categories), t = String(text) + ' ' + String(vendor || '');
+  var pick = function (re) { return cats.find(function (c) { return re.test(c); }); };
+  if (/(버스|고속|시외|택시|티머니|교통|코레일|KTX|SRT|주차|톨게이트|하이패스|주유)/i.test(t)) return pick(/교통|버스/);
+  if (/(커피|카페|CAFE|COFFEE|스타벅스|이디야|메가|투썸|빽다방|음료|아메리카노|라떼|편의점|GS25|CU|세븐일레븐|이마트24|생수|막걸리|맥주)/i.test(t)) return pick(/음료|간식/);
+  if (/(입장|관람|매표|입산|케이블카)/.test(t)) return pick(/입장/);
+  if (/(식당|국수|칼국수|고기|갈비|한식|분식|김밥|찌개|국밥|치킨|중국|짜장|횟집|정식|백반|식사|면옥|냉면|두부|보쌈|족발|막국수|파전)/.test(t)) return pick(/식/);
+  return '';
+}
+function perText(it) {
+  var a = +it.amount || 0, n = it.usage === '개인' ? 1 : (+it.people || 0);
+  if (!a) return '';
+  return it.usage === '개인' ? '혼자 사용 · ' + won(a) + '원' : (n ? n + '명 · 1인당 약 ' + won(Math.round(a / n)) + '원' : '몇 명이 썼는지 넣어 주세요');
+}
+function renderReceiptItems() {
+  var cats = list(settings().categories);
+  var box = $('r-items');
+  box.innerHTML = S.items.map(function (it) {
+    var st = { reading: '🔎 글자 읽는 중…', read: '✅ 읽었어요. 확인해 주세요', unread: '✏️ 금액을 못 읽었어요. 직접 넣어 주세요', manual: '✏️ 직접 입력' }[it.state] || '';
+    return '<div class="ocr-item" data-id="' + it.id + '">' +
+      (it.src ? '<img class="thumb" src="' + it.src + '" alt="" style="width:68px;height:68px;object-fit:cover;border-radius:10px">' : '<div class="thumb-ph" style="display:flex;align-items:center;justify-content:center;font-size:12px;color:#999">사진 없음</div>') +
+      '<div class="f"><div class="st">' + st + '</div>' +
+      '<div class="full amt-box"><span>총 금액</span><input data-k="amount" type="number" inputmode="numeric" placeholder="금액" value="' + esc(it.amount) + '"><span>원</span></div>' +
+      '<label class="full ok-ck"><input type="checkbox" data-ok="1"' + (it.ok ? ' checked' : '') + '> 영수증과 금액이 맞아요</label>' +
+      '<input data-k="date" type="date" value="' + esc(it.date) + '">' +
+      '<input data-k="vendor" class="full" placeholder="사용처 (예: OO식당)" value="' + esc(it.vendor) + '">' +
+      '<input data-k="desc" class="full" placeholder="내용 (예: 점심 12인)" value="' + esc(it.desc) + '">' +
+      '<div class="chips">' + cats.map(function (c) { return '<button class="chip' + (c === it.category ? ' on' : '') + '" data-cat="' + esc(c) + '">' + esc(c) + '</button>'; }).join('') + '</div>' +
+      '<div class="full use-row"><div class="chips">' + ['단체', '개인'].map(function (u) { return '<button class="chip' + (u === it.usage ? ' on' : '') + '" data-use="' + u + '">' + (u === '단체' ? '👥 여럿이 사용' : '🙋 혼자 사용') + '</button>'; }).join('') + '</div>' +
+      (it.usage === '단체' ? '<div class="ppl"><input data-k="people" type="number" inputmode="numeric" min="1" placeholder="몇 명" value="' + esc(it.people) + '">명</div>' : '') + '</div>' +
+      '<div class="per">' + perText(it) + '</div>' +
+      '<button class="del" data-del="1">이 영수증 빼기</button></div></div>';
+  }).join('');
+  box.querySelectorAll('img.thumb').forEach(function (im) { im.addEventListener('click', function () { openViewer(im.src); }); });
+  var sum = S.items.reduce(function (s, it) { return s + (+it.amount || 0); }, 0);
+  $('r-sum').textContent = S.items.length ? S.items.length + '건 · 합계 ' + won(sum) + '원' : '';
+}
+$('r-items').addEventListener('input', function (e) {
+  var row = e.target.closest('[data-id]'), k = e.target.getAttribute('data-k'); if (!row || !k) return;
+  var it = S.items.find(function (x) { return x.id === row.getAttribute('data-id'); }); it[k] = e.target.value;
+  if (k === 'amount' || k === 'people') row.querySelector('.per').textContent = perText(it);
+  if (k === 'amount') { it.ok = false; var ck = row.querySelector('[data-ok]'); if (ck) ck.checked = false; var sum = S.items.reduce(function (s, x) { return s + (+x.amount || 0); }, 0); $('r-sum').textContent = S.items.length + '건 · 합계 ' + won(sum) + '원'; }
+});
+$('r-items').addEventListener('click', function (e) {
+  var row = e.target.closest('[data-id]'); if (!row) return;
+  var it = S.items.find(function (x) { return x.id === row.getAttribute('data-id'); });
+  if (e.target.getAttribute('data-cat')) { it.category = e.target.getAttribute('data-cat'); renderReceiptItems(); }
+  if (e.target.getAttribute('data-use')) { it.usage = e.target.getAttribute('data-use'); renderReceiptItems(); }
+  if (e.target.getAttribute('data-ok')) { it.ok = e.target.checked; }
+  if (e.target.getAttribute('data-del')) { S.items = S.items.filter(function (x) { return x !== it; }); renderReceiptItems(); }
+});
+$('r-save').addEventListener('click', function () {
+  var tripId = $('r-trip').value, payer = getName('r-payer');
+  if (!tripId) return toast('산행을 먼저 등록해 주세요');
+  if (!S.items.length) return toast('영수증 사진을 올리거나 직접 입력해 주세요');
+  if (S.items.some(function (x) { return x.state === 'reading'; })) return toast('글자 읽기가 끝날 때까지 잠깐만요');
+  var bad = S.items.find(function (x) { return !(+x.amount > 0); }); if (bad) return toast('금액이 빠진 영수증이 있어요');
+  if (S.items.some(function (x) { return !x.ok; })) return toast('영수증마다 "금액이 맞아요"를 확인해 주세요');
+  if (S.items.some(function (x) { return x.usage === '단체' && !(+x.people > 0); })) return toast('여럿이 쓴 영수증은 몇 명인지 넣어 주세요');
+  if (!payer) return toast('결제한 사람 이름을 골라 주세요');
+  localStorage.setItem('summit-payer', payer);
+  var items = S.items.map(function (x) { return { date: x.date, category: x.category, vendor: x.vendor.trim(), desc: x.desc.trim(), amount: +x.amount, usage: x.usage, people: x.usage === '개인' ? 1 : +x.people, payment: S.pay, payer: payer, image: x.src ? b64(x.src) : '' }; });
+  var trip = S.data.trips.concat(S.data.upcoming || []).find(function (t) { return t.id === tripId; });
+  busy(true, '영수증 ' + items.length + '건 저장 중…');
+  API.call('saveReceipts', { tripId: tripId, items: items, month: trip ? trip.date.slice(0, 7) : S.month }).then(function (d) {
+    S.items = []; imgCache = imgCache; apply(d); toast('저장했어요'); go('home');
+  }).catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
+});
+
+/* ---------------- 산행 마무리 ---------------- */
+function openTrip(t) {
+  S.editTrip = t; S.tdPhotos = (t.photos || []).slice(); S.tdNew = [];
+  $('td-title').textContent = fmtD(t.date) + ' ' + t.mountain + ' 마무리';
+  $('td-count').value = t.headcount || '';
+  var chosen = list(t.members);
+  var names = memberNames(); chosen.forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
+  $('td-members').innerHTML = names.length ? names.map(function (n) { return '<button class="chip' + (chosen.indexOf(n) >= 0 ? ' on' : '') + '" data-n="' + esc(n) + '">' + esc(n) + '</button>'; }).join('') : '<span class="mut">설정 탭에서 회원 명단을 넣으면 여기서 고를 수 있어요</span>';
+  $('td-yt').value = t.youtube || '';
+  renderTdPhotos();
+  $('tripDialog').showModal();
+}
+function renderTdPhotos() {
+  var box = $('td-photos');
+  box.innerHTML = S.tdPhotos.map(function (id) { return '<div class="th"><div class="thumb-ph" data-img="' + esc(id) + '"></div><button class="x" data-rm="' + esc(id) + '">×</button></div>'; }).join('') +
+    S.tdNew.map(function (src, i) { return '<div class="th"><img src="' + src + '" alt=""><button class="x" data-rmnew="' + i + '">×</button></div>'; }).join('');
+  hydrateThumbs(box);
+  $('td-pick').classList.toggle('hidden', S.tdPhotos.length + S.tdNew.length >= MAX_PHOTOS);
+}
+$('td-members').addEventListener('click', function (e) {
+  var n = e.target.getAttribute('data-n'); if (!n) return; e.target.classList.toggle('on');
+  $('td-count').value = $('td-members').querySelectorAll('.chip.on').length || $('td-count').value;
+});
+$('td-photos').addEventListener('click', function (e) {
+  var rm = e.target.getAttribute('data-rm'), rn = e.target.getAttribute('data-rmnew');
+  if (rm) { S.tdPhotos = S.tdPhotos.filter(function (x) { return x !== rm; }); renderTdPhotos(); }
+  if (rn !== null && rn !== undefined && rn !== '') { S.tdNew.splice(+rn, 1); renderTdPhotos(); }
+});
+$('td-pick').addEventListener('click', function () { $('td-file').click(); });
+$('td-file').addEventListener('change', function () {
+  var room = MAX_PHOTOS - S.tdPhotos.length - S.tdNew.length;
+  var fs = Array.prototype.slice.call(this.files, 0, room); this.value = '';
+  if (this.files && this.files.length > room) toast('단체 사진은 산행당 ' + MAX_PHOTOS + '장까지예요');
+  Promise.all(fs.map(function (f) { return shrink(f); })).then(function (srcs) { S.tdNew = S.tdNew.concat(srcs); renderTdPhotos(); });
+});
+$('td-close').addEventListener('click', function () { $('tripDialog').close(); });
+$('td-save').addEventListener('click', function () {
+  var t = S.editTrip;
+  var members = Array.prototype.map.call($('td-members').querySelectorAll('.chip.on'), function (c) { return c.getAttribute('data-n'); });
+  var yt = $('td-yt').value.trim();
+  if (yt && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(yt)) return toast('유튜브 링크를 확인해 주세요');
+  var upd = { id: t.id, headcount: $('td-count').value, members: members.join(', '), youtube: yt, photos: S.tdPhotos, status: '완료' };
+  busy(true, '산행 저장 중…');
+  API.call('saveTrip', { trip: upd, newPhotos: S.tdNew, newPhotosB64: S.tdNew.map(b64), month: t.date.slice(0, 7) })
+    .then(function (d) { apply(d); $('tripDialog').close(); toast('산행을 마무리했어요'); })
+    .catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
+});
+$('td-delete').addEventListener('click', function () {
+  var t = S.editTrip; if (!confirm(fmtD(t.date) + ' ' + t.mountain + ' 산행과 영수증 기록을 지울까요? (드라이브 사진은 휴지통으로 가요)')) return;
+  busy(true, '삭제 중…');
+  API.call('deleteTrip', { id: t.id, month: t.date.slice(0, 7) }).then(function (d) { apply(d); $('tripDialog').close(); toast('지웠어요'); })
+    .catch(function (e) { toast('삭제 실패: ' + e.message); }).then(function () { busy(false); });
+});
+
+/* ---------------- 영수증 수정 ---------------- */
+function openRec(r) {
+  if (!r) return; S.editRec = r;
+  $('rd-date').value = r.date || ''; $('rd-vendor').value = r.vendor || ''; $('rd-desc').value = r.desc || ''; $('rd-amount').value = r.amount || '';
+  var cats = list(settings().categories); if (r.category && cats.indexOf(r.category) < 0) cats.push(r.category);
+  $('rd-cat').innerHTML = cats.map(function (c) { return '<button class="chip' + (c === r.category ? ' on' : '') + '" data-c="' + esc(c) + '">' + esc(c) + '</button>'; }).join('');
+  $('rd-use').innerHTML = ['단체', '개인'].map(function (u) { return '<button class="chip' + ((r.usage || '단체') === u ? ' on' : '') + '" data-u="' + u + '">' + (u === '단체' ? '👥 여럿이 사용' : '🙋 혼자 사용') + '</button>'; }).join('');
+  $('rd-people').value = r.people || '';
+  $('rd-payer').innerHTML = nameOptions(r.payer).replace('<option value="__new">+ 새 이름 입력</option>', '');
+  $('rd-img').innerHTML = r.photoId ? '<div class="thumb-ph" data-img="' + esc(r.photoId) + '"></div>' : '<span class="mut">사진 없음</span>';
+  hydrateThumbs($('rd-img'));
+  $('recDialog').showModal();
+}
+$('rd-cat').addEventListener('click', function (e) { if (e.target.getAttribute('data-c')) { $('rd-cat').querySelectorAll('.chip').forEach(function (c) { c.classList.remove('on'); }); e.target.classList.add('on'); } });
+$('rd-use').addEventListener('click', function (e) { if (e.target.getAttribute('data-u')) { $('rd-use').querySelectorAll('.chip').forEach(function (c) { c.classList.remove('on'); }); e.target.classList.add('on'); } });
+$('rd-close').addEventListener('click', function () { $('recDialog').close(); });
+$('rd-save').addEventListener('click', function () {
+  var on = $('rd-cat').querySelector('.chip.on');
+  var r = { id: S.editRec.id, date: $('rd-date').value, category: on ? on.getAttribute('data-c') : S.editRec.category, vendor: $('rd-vendor').value.trim(), desc: $('rd-desc').value.trim(), amount: +$('rd-amount').value || 0, payer: $('rd-payer').value };
+  var u = $('rd-use').querySelector('.chip.on'); r.usage = u ? u.getAttribute('data-u') : '단체'; r.people = r.usage === '개인' ? 1 : (+$('rd-people').value || '');
+  busy(true, '저장 중…');
+  API.call('updateReceipt', { receipt: r }).then(function (d) { apply(d); $('recDialog').close(); toast('고쳤어요'); }).catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
+});
+$('rd-delete').addEventListener('click', function () {
+  if (!confirm('이 영수증을 지울까요?')) return;
+  busy(true, '삭제 중…');
+  API.call('deleteReceipt', { id: S.editRec.id }).then(function (d) { apply(d); $('recDialog').close(); toast('지웠어요'); }).catch(function (e) { toast('삭제 실패: ' + e.message); }).then(function () { busy(false); });
+});
+
+/* ---------------- 결재 문서 ---------------- */
+function renderReport() {
+  var s = settings(), trips = S.data.trips, recs = S.data.receipts;
+  var p = S.month.split('-'), y = +p[0], m = +p[1];
+  var total = recs.reduce(function (a, r) { return a + (+r.amount || 0); }, 0);
+  var cats = {}; recs.forEach(function (r) { cats[r.category] = (cats[r.category] || 0) + (+r.amount || 0); });
+  var tn = function (id) { var t = trips.find(function (x) { return x.id === id; }); return t ? t.mountain : ''; };
+  var today = new Date(), ts = today.getFullYear() + '. ' + (today.getMonth() + 1) + '. ' + today.getDate() + '.';
+  var appr = list(s.approvers);
+  var h = '<div class="doc"><h1>지 출 결 의 서</h1><div class="doc-top"><div class="doc-info">' +
+    '<div><b>건명</b> : ' + esc(s.club) + ' ' + y + '년 ' + m + '월 산행 활동비 정산</div>' +
+    '<div><b>기간</b> : ' + y + '. ' + m + '. 1. ~ ' + y + '. ' + m + '. ' + new Date(y, m, 0).getDate() + '.</div>' +
+    '<div><b>작성일</b> : ' + ts + '　<b>작성자</b> : ' + esc(s.writer) + '</div>' +
+    '<div><b>지출 합계</b> : <b>금 ' + won(total) + '원</b></div></div>' +
+    '<table class="approval"><tr><th class="side" rowspan="2">결재</th>' + appr.map(function (a) { return '<th>' + esc(a) + '</th>'; }).join('') + '</tr><tr>' + appr.map(function () { return '<td></td>'; }).join('') + '</tr></table></div>' +
+    '<h2>1. 산행 내역</h2><table class="dt"><tr><th>No</th><th>날짜</th><th>산 / 코스</th><th>대표자</th><th>인원</th><th>지출액</th></tr>' +
+    (trips.map(function (t, i) { var sub = recs.filter(function (r) { return r.tripId === t.id; }).reduce(function (a, r) { return a + (+r.amount || 0); }, 0);
+      return '<tr><td class="c">' + (i + 1) + '</td><td class="c">' + esc(fmtD(t.date)) + '</td><td>' + esc(t.mountain) + (t.course ? ' <small>(' + esc(t.course) + ')</small>' : '') + '</td><td class="c">' + esc(t.leader || '') + '</td><td class="c">' + esc(t.headcount || '') + '</td><td class="r">' + won(sub) + '</td></tr>'; }).join('') || '<tr><td colspan="6" class="c">산행 없음</td></tr>') +
+    '</table><h2>2. 항목별 합계</h2><table class="dt"><tr>' + Object.keys(cats).map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '<th>합계</th></tr><tr>' +
+    Object.keys(cats).map(function (c) { return '<td class="r">' + won(cats[c]) + '</td>'; }).join('') + '<td class="r"><b>' + won(total) + '</b></td></tr></table>' +
+    '<h2>3. 지출 상세</h2><table class="dt"><tr><th>No</th><th>사용일</th><th>산행</th><th>항목</th><th>사용처</th><th>내용</th><th>인원</th><th>결제</th><th>결제자</th><th>금액</th><th>증빙</th></tr>' +
+    (recs.map(function (r, i) { return '<tr><td class="c">' + (i + 1) + '</td><td class="c">' + esc(fmtD(r.date)) + '</td><td>' + esc(tn(r.tripId)) + '</td><td class="c">' + esc(r.category) + '</td><td>' + esc(r.vendor) + '</td><td>' + esc(r.desc) + '</td><td class="c">' + (r.usage === '개인' ? '개인' : esc(r.people || '') + '명') + '</td><td class="c">' + esc(r.payment) + '</td><td class="c">' + esc(r.payer) + '</td><td class="r">' + won(r.amount) + '</td><td class="c">' + (r.photoId ? '#' + (i + 1) : '없음') + '</td></tr>'; }).join('') || '<tr><td colspan="11" class="c">지출 없음</td></tr>') +
+    '<tr class="tot"><td colspan="9" class="c">합 계</td><td class="r">' + won(total) + '</td><td></td></tr></table>' +
+    '<p style="font-size:13px">위와 같이 지출하였음을 보고합니다.</p><div class="sign">' + ts + '　작성자 ' + esc(s.writer) + ' (인)</div></div>';
+  var rp = recs.map(function (r, i) { return { id: r.photoId, cap: '#' + (i + 1) + ' ' + fmtD(r.date) + ' ' + (r.vendor || r.category) + ' ' + won(r.amount) + '원' }; }).filter(function (x) { return x.id; });
+  var tp = []; trips.forEach(function (t) { (t.photos || []).forEach(function (id) { tp.push({ id: id, cap: fmtD(t.date) + ' ' + t.mountain }); }); });
+  if ($('optReceipts').checked && rp.length) h += '<div class="doc pb"><h2>첨부 1. 영수증</h2><div class="att">' + rp.map(fig).join('') + '</div></div>';
+  if ($('optPhotos').checked && tp.length) h += '<div class="doc pb"><h2>첨부 2. 산행 사진</h2><div class="att">' + tp.map(fig).join('') + '</div></div>';
+  $('reportArea').innerHTML = h;
+  $('reportArea').querySelectorAll('img[data-id]').forEach(function (im) { API.img(im.getAttribute('data-id')).then(function (src) { if (src) im.src = src; }); });
+}
+function fig(x) { return '<figure><img data-id="' + esc(x.id) + '" alt=""><figcaption>' + esc(x.cap) + '</figcaption></figure>'; }
+$('optReceipts').addEventListener('change', renderReport);
+$('optPhotos').addEventListener('change', renderReport);
+$('printBtn').addEventListener('click', function () {
+  var imgs = $('reportArea').querySelectorAll('img[data-id]'), left = Array.prototype.filter.call(imgs, function (i) { return !i.complete || !i.src; }).length;
+  if (left) { toast('사진 ' + left + '장을 불러오는 중이에요. 잠시 후 다시 눌러 주세요'); return; }
+  window.print();
+});
+$('csvBtn').addEventListener('click', function () {
+  var trips = S.data.trips, tn = function (id) { return trips.find(function (t) { return t.id === id; }) || {}; };
+  var rows = [['사용일', '산행일', '산', '대표자', '항목', '사용처', '내용', '사용구분', '인원', '결제수단', '결제자', '금액', '영수증사진']];
+  S.data.receipts.forEach(function (r) { var t = tn(r.tripId); rows.push([r.date, t.date, t.mountain, t.leader, r.category, r.vendor, r.desc, r.usage, r.people, r.payment, r.payer, r.amount, r.photoId ? 'O' : 'X']); });
+  rows.push(['', '', '', '', '', '', '', '', '', '', '합계', S.data.receipts.reduce(function (a, r) { return a + (+r.amount || 0); }, 0), '']);
+  var csv = '\uFEFF' + rows.map(function (r) { return r.map(function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }).join(','); }).join('\r\n');
+  var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = 'Summit_지출_' + S.month + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+});
+
+/* ---------------- 설정 ---------------- */
+function renderSettings() {
+  var s = settings();
+  $('s-key').value = Server.key();
+  $('s-club').value = s.club; $('s-writer').value = s.writer; $('s-approvers').value = s.approvers; $('s-categories').value = s.categories;
+  var ms = S.data.members || [];
+  $('s-count').textContent = ms.length + '명';
+  $('s-members').innerHTML = ms.map(function (m, i) {
+    return '<div class="mrow"><span class="nm">' + esc(m.name) + '</span><label><input type="checkbox" data-i="' + i + '"' + (m.consent ? ' checked' : '') + '> 영상 동의</label><button data-rm="' + i + '">빼기</button></div>';
+  }).join('') || '<div class="empty">아직 회원이 없어요</div>';
+  $('s-info').innerHTML = API.demo()
+    ? '지금은 <b>체험 모드</b>예요. 이 기기 브라우저에만 저장되고, 영수증 글자 읽기는 꺼져 있어요. Apps Script를 배포한 뒤 index.html의 API_URL에 주소를 넣으면 구글 시트·드라이브에 저장됩니다.'
+    : '구글 시트·드라이브에 저장 중이에요.<br>사진: 드라이브 <b>산행자료/월/영수증 · 산행사진</b> 폴더';
+}
+$('s-key-save').addEventListener('click', function () { localStorage.setItem('summit-key', $('s-key').value.trim()); toast('이 기기에 저장했어요'); load(); });
+$('s-add-member').addEventListener('click', function () {
+  var n = $('s-new-member').value.trim(); if (!n) return;
+  if (memberNames().indexOf(n) >= 0) return toast('이미 있는 이름이에요');
+  if ((S.data.members || []).length >= 40) return toast('회원은 40명까지 넣을 수 있어요');
+  saveMembers((S.data.members || []).concat([{ name: n, consent: false }])); $('s-new-member').value = '';
+});
+$('s-members').addEventListener('click', function (e) {
+  var rm = e.target.getAttribute('data-rm');
+  if (rm !== null) { var ms = S.data.members.slice(); if (!confirm(ms[+rm].name + ' 님을 명단에서 뺄까요?')) return; ms.splice(+rm, 1); saveMembers(ms); }
+});
+$('s-members').addEventListener('change', function (e) {
+  var i = e.target.getAttribute('data-i'); if (i === null) return;
+  var ms = S.data.members.map(function (m) { return Object.assign({}, m); }); ms[+i].consent = e.target.checked; saveMembers(ms);
+});
+function saveMembers(ms) {
+  API.call('saveSettings', { members: ms }).then(function (d) { apply(d); renderSettings(); }).catch(function (e) { toast('저장 실패: ' + e.message); });
+}
+$('s-save').addEventListener('click', function () {
+  var s = { club: $('s-club').value.trim() || DEFAULT_SETTINGS.club, writer: $('s-writer').value.trim(), approvers: $('s-approvers').value.trim() || DEFAULT_SETTINGS.approvers, categories: $('s-categories').value.trim() || DEFAULT_SETTINGS.categories };
+  busy(true, '저장 중…');
+  API.call('saveSettings', { settings: s }).then(function (d) { apply(d); toast('설정을 저장했어요'); }).catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
+});
+
+/* ---------------- 화면 전환 ---------------- */
+function go(p) {
+  S.page = p;
+  document.querySelectorAll('.page').forEach(function (s) { s.classList.toggle('on', s.id === 'p-' + p); });
+  document.querySelectorAll('nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-p') === p); });
+  if (p === 'report') renderReport();
+  if (p === 'settings') renderSettings();
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll('nav button').forEach(function (b) { b.addEventListener('click', function () { go(b.getAttribute('data-p')); }); });
+$('prevMonth').addEventListener('click', function () { S.month = shiftMonth(S.month, -1); load(); });
+$('nextMonth').addEventListener('click', function () { S.month = shiftMonth(S.month, 1); load(); });
+function openViewer(src) { $('viewerImg').src = src; $('viewer').showModal(); }
+$('viewerClose').addEventListener('click', function () { $('viewer').close(); });
+
+// 대문: 동아리 반다나 두 장 중 하나
+$('hero').style.backgroundImage = 'url(img/hero-' + (1 + Math.floor(Math.random() * 2)) + '.jpg)';
+if (API.demo()) { $('modeBar').textContent = '체험 모드: 이 기기에만 저장돼요 (구글 연결 전)'; $('modeBar').classList.remove('hidden'); }
+fillNotice(null);
+load();

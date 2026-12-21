@@ -1,0 +1,294 @@
+/**
+ * Hanwha Vision Summit (정상회담) — 구글 Apps Script 서버
+ *
+ * 처음 한 번만:
+ *  1) script.google.com 에서 새 프로젝트를 만들고 이 코드를 통째로 붙여 넣습니다.
+ *  2) 아래 APP_KEY 를 총무만 아는 비밀번호로 바꿉니다.
+ *  3) 함수 목록에서 setup 을 고르고 ▶실행 → 권한 허락.
+ *     드라이브에 '산행자료' 폴더와 'Summit 산행 기록' 시트가 만들어집니다.
+ *  4) 배포 > 새 배포 > 유형: 웹 앱, 실행 사용자: 나, 액세스: 모든 사용자 → 배포.
+ *  5) 나온 웹 앱 주소(…/exec)를 index.html 의 window.API_URL 에 넣습니다.
+ */
+
+var APP_KEY = 'change-me';          // ← 총무 비밀번호로 바꿔 주세요 (앱 설정 탭에 같은 값 입력)
+var ROOT_FOLDER_NAME = '산행자료';
+var SHEET_NAME = 'Summit 산행 기록';
+var TZ = 'Asia/Seoul';
+var MAX_PHOTOS = 3;
+
+var TABS = {
+  trips:    ['id', '상태', '날짜', '산', '코스', '집결시간', '집결장소', '대표자', '준비물', '회비', '신청마감', '메모', '참가인원', '참가자', '사진ID', '유튜브', '수정시각'],
+  receipts: ['id', '산행id', '사용일', '항목', '사용처', '내용', '금액', '결제수단', '결제자', '사진ID', '등록시각', '사용구분', '인원'],
+  members:  ['이름', '영상동의'],
+  settings: ['키', '값']
+};
+var TAB_NAMES = { trips: '산행', receipts: '영수증', members: '회원', settings: '설정' };
+var TRIP_KEYS = ['id', 'status', 'date', 'mountain', 'course', 'meetTime', 'meetPlace', 'leader', 'prep', 'fee', 'deadline', 'memo', 'headcount', 'members', 'photos', 'youtube', 'updated'];
+var REC_KEYS = ['id', 'tripId', 'date', 'category', 'vendor', 'desc', 'amount', 'payment', 'payer', 'photoId', 'created', 'usage', 'people'];
+
+/* ---------- 처음 설정 ---------- */
+function setup() {
+  var p = PropertiesService.getScriptProperties();
+  var folder = p.getProperty('ROOT_ID') ? DriveApp.getFolderById(p.getProperty('ROOT_ID')) : null;
+  if (!folder) {
+    var it = DriveApp.getFoldersByName(ROOT_FOLDER_NAME);
+    folder = it.hasNext() ? it.next() : DriveApp.createFolder(ROOT_FOLDER_NAME);
+    p.setProperty('ROOT_ID', folder.getId());
+  }
+  var ss;
+  if (p.getProperty('SHEET_ID')) ss = SpreadsheetApp.openById(p.getProperty('SHEET_ID'));
+  else {
+    ss = SpreadsheetApp.create(SHEET_NAME);
+    DriveApp.getFileById(ss.getId()).moveTo(folder);
+    p.setProperty('SHEET_ID', ss.getId());
+  }
+  Object.keys(TABS).forEach(function (k) {
+    var sh = ss.getSheetByName(TAB_NAMES[k]) || ss.insertSheet(TAB_NAMES[k]);
+    if (sh.getLastRow() === 0) { sh.appendRow(TABS[k]); sh.setFrozenRows(1); sh.getRange(1, 1, 1, TABS[k].length).setFontWeight('bold').setBackground('#1E2A44').setFontColor('#ffffff'); }
+  });
+  var first = ss.getSheetByName('시트1') || ss.getSheetByName('Sheet1');
+  if (first && ss.getSheets().length > 1) ss.deleteSheet(first);
+  // 드라이브 OCR(영수증 글자 읽기)에 필요한 권한도 함께 받습니다
+  UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=user', { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } });
+  Logger.log('준비 완료! 폴더: ' + folder.getUrl() + '\n시트: ' + ss.getUrl() + '\n이제 배포 > 새 배포 > 웹 앱으로 배포해 주세요.');
+}
+
+/* ---------- 웹 앱 입구 ---------- */
+function doGet(e) {
+  var q = (e && e.parameter) || {};
+  try {
+    auth_(q.key);
+    if (q.api === 'data') return json_(getData_(q.month));
+    if (q.api === 'img') return json_(getImage_(q.id));
+    return json_({ ok: true, app: 'Hanwha Vision Summit' });
+  } catch (err) { return json_({ error: String(err.message || err) }); }
+}
+
+function doPost(e) {
+  try {
+    var b = JSON.parse(e.postData.contents);
+    auth_(b.key);
+    if (b.api === 'ocr') return json_(readPhoto_(b));
+    var lock = LockService.getScriptLock();
+    lock.waitLock(20000);
+    try {
+      if (b.api === 'saveTrip') saveTrip_(b.trip, b.newPhotosB64 || []);
+      else if (b.api === 'deleteTrip') deleteTrip_(b.id);
+      else if (b.api === 'saveReceipts') saveReceipts_(b.tripId, b.items || []);
+      else if (b.api === 'updateReceipt') updateReceipt_(b.receipt);
+      else if (b.api === 'deleteReceipt') deleteReceipt_(b.id);
+      else if (b.api === 'saveSettings') saveSettings_(b.settings, b.members);
+      else throw new Error('알 수 없는 요청이에요: ' + b.api);
+      SpreadsheetApp.flush();
+    } finally { lock.releaseLock(); }
+    return json_(getData_(b.month));
+  } catch (err) { return json_({ error: String(err.message || err) }); }
+}
+
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function auth_(key) {
+  if (APP_KEY === 'change-me') throw new Error('Apps Script 코드의 APP_KEY 를 먼저 바꿔 주세요');
+  if (String(key || '') !== APP_KEY) throw new Error('비밀번호가 맞지 않아요. 설정 탭에서 확인해 주세요');
+}
+
+/* ---------- 시트 읽고 쓰기 ---------- */
+function ss_() {
+  var id = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
+  if (!id) throw new Error('먼저 Apps Script 편집기에서 setup 을 실행해 주세요');
+  return SpreadsheetApp.openById(id);
+}
+function tab_(k) { return ss_().getSheetByName(TAB_NAMES[k]); }
+function rows_(k) {
+  var sh = tab_(k), n = sh.getLastRow() - 1;
+  if (n < 1) return [];
+  return sh.getRange(2, 1, n, TABS[k].length).getValues();
+}
+function findRow_(k, id) {
+  var sh = tab_(k), n = sh.getLastRow() - 1;
+  if (n < 1) return -1;
+  var ids = sh.getRange(2, 1, n, 1).getValues();
+  for (var i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(id)) return i + 2;
+  return -1;
+}
+function str_(v) { return v instanceof Date ? Utilities.formatDate(v, TZ, 'yyyy-MM-dd') : String(v == null ? '' : v); }
+function time_(v) { return v instanceof Date ? Utilities.formatDate(v, TZ, 'HH:mm') : String(v == null ? '' : v); }
+function clip_(v, n) { return String(v == null ? '' : v).slice(0, n || 200); }
+function okDate_(s) { if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s))) throw new Error('날짜를 확인해 주세요'); return s; }
+
+function tripFromRow_(r) {
+  var t = {};
+  TRIP_KEYS.forEach(function (k, i) { t[k] = r[i]; });
+  t.date = str_(t.date); t.deadline = str_(t.deadline); t.meetTime = time_(t.meetTime);
+  t.photos = String(t.photos || '').split(',').filter(String);
+  t.headcount = t.headcount === '' ? '' : String(t.headcount);
+  ['id', 'status', 'mountain', 'course', 'meetPlace', 'leader', 'prep', 'fee', 'memo', 'members', 'youtube'].forEach(function (k) { t[k] = String(t[k] == null ? '' : t[k]); });
+  delete t.updated;
+  return t;
+}
+function recFromRow_(r) {
+  var x = {};
+  REC_KEYS.forEach(function (k, i) { x[k] = r[i]; });
+  x.date = str_(x.date); x.amount = Number(x.amount) || 0;
+  x.people = x.people === '' ? '' : Number(x.people) || '';
+  ['id', 'tripId', 'category', 'vendor', 'desc', 'payment', 'payer', 'photoId', 'usage'].forEach(function (k) { x[k] = String(x[k] == null ? '' : x[k]); });
+  delete x.created;
+  return x;
+}
+
+function getData_(month) {
+  month = /^\d{4}-\d{2}$/.test(String(month)) ? month : Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
+  var today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  var all = rows_('trips').map(tripFromRow_).filter(function (t) { return t.id; });
+  var trips = all.filter(function (t) { return t.date.slice(0, 7) === month; });
+  var upcoming = all.filter(function (t) { return t.status === '공지' && t.date >= today; });
+  var ids = {}; trips.forEach(function (t) { ids[t.id] = 1; });
+  var receipts = rows_('receipts').map(recFromRow_).filter(function (r) { return ids[r.tripId]; });
+  var members = rows_('members').map(function (r) { return { name: String(r[0]).trim(), consent: r[1] === true || r[1] === 'O' || r[1] === 'TRUE' }; }).filter(function (m) { return m.name; });
+  var settings = {};
+  rows_('settings').forEach(function (r) { if (r[0]) settings[String(r[0])] = String(r[1]); });
+  return { ok: true, month: month, trips: trips, receipts: receipts, upcoming: upcoming, members: members, settings: settings };
+}
+
+/* ---------- 산행 ---------- */
+function saveTrip_(t, newPhotos) {
+  if (!t) throw new Error('산행 정보가 없어요');
+  var sh = tab_('trips'), row = t.id ? findRow_('trips', t.id) : -1;
+  var cur = row > 0 ? tripFromRow_(sh.getRange(row, 1, 1, TRIP_KEYS.length).getValues()[0]) : { id: Utilities.getUuid().slice(0, 12), status: '공지', photos: [] };
+  ['status', 'date', 'mountain', 'course', 'meetTime', 'meetPlace', 'leader', 'prep', 'fee', 'deadline', 'memo', 'headcount', 'members', 'youtube'].forEach(function (k) {
+    if (t[k] !== undefined) cur[k] = clip_(t[k], k === 'members' ? 1000 : 300);
+  });
+  okDate_(cur.date);
+  if (!cur.mountain) throw new Error('산 이름을 넣어 주세요');
+  if (cur.youtube && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(cur.youtube)) throw new Error('유튜브 링크를 확인해 주세요');
+  // 사진: 앱에서 남긴 목록에 없는 사진은 휴지통으로
+  var keep = Array.isArray(t.photos) ? t.photos.map(String) : cur.photos;
+  cur.photos.forEach(function (id) { if (keep.indexOf(id) < 0) trash_(id); });
+  var photos = keep.slice(0, MAX_PHOTOS);
+  var room = MAX_PHOTOS - photos.length;
+  newPhotos.slice(0, Math.max(0, room)).forEach(function (b, i) {
+    photos.push(saveImage_(b, cur.date, '산행사진', cur.date.slice(5).replace('-', '') + '_' + cur.mountain + '_단체' + (photos.length + 1)));
+  });
+  cur.photos = photos;
+  var vals = TRIP_KEYS.map(function (k) {
+    if (k === 'photos') return photos.join(',');
+    if (k === 'updated') return new Date();
+    return cur[k] == null ? '' : cur[k];
+  });
+  if (row > 0) sh.getRange(row, 1, 1, vals.length).setValues([vals]);
+  else sh.appendRow(vals);
+  var r = row > 0 ? row : sh.getLastRow();
+  sh.getRange(r, 3).setNumberFormat('yyyy-mm-dd');
+  sh.getRange(r, 11).setNumberFormat('yyyy-mm-dd');
+}
+function deleteTrip_(id) {
+  var row = findRow_('trips', id);
+  if (row < 0) return;
+  var t = tripFromRow_(tab_('trips').getRange(row, 1, 1, TRIP_KEYS.length).getValues()[0]);
+  t.photos.forEach(trash_);
+  // 이 산행의 영수증도 함께 정리
+  var rs = rows_('receipts');
+  for (var i = rs.length - 1; i >= 0; i--) if (String(rs[i][1]) === String(id)) { if (rs[i][9]) trash_(String(rs[i][9])); tab_('receipts').deleteRow(i + 2); }
+  tab_('trips').deleteRow(row);
+}
+
+/* ---------- 영수증 ---------- */
+function saveReceipts_(tripId, items) {
+  var trow = findRow_('trips', tripId);
+  if (trow < 0) throw new Error('산행을 찾을 수 없어요');
+  var trip = tripFromRow_(tab_('trips').getRange(trow, 1, 1, TRIP_KEYS.length).getValues()[0]);
+  var sh = tab_('receipts');
+  var count = rows_('receipts').filter(function (r) { return String(r[1]) === String(tripId); }).length;
+  items.slice(0, 20).forEach(function (it) {
+    var date = okDate_(it.date || trip.date);
+    var amount = Number(it.amount);
+    if (!(amount > 0) || amount > 10000000) throw new Error('금액을 확인해 주세요');
+    count++;
+    var photoId = it.image ? saveImage_(it.image, trip.date, '영수증', trip.date.slice(5).replace('-', '') + '_' + trip.mountain + '_영수증' + ('0' + count).slice(-2)) : '';
+    sh.appendRow([Utilities.getUuid().slice(0, 12), tripId, date, clip_(it.category, 30), clip_(it.vendor, 60), clip_(it.desc, 100), amount, clip_(it.payment, 20), clip_(it.payer, 20), photoId, new Date(), it.usage === '개인' ? '개인' : '단체', Number(it.people) || '']);
+    sh.getRange(sh.getLastRow(), 3).setNumberFormat('yyyy-mm-dd');
+  });
+}
+function updateReceipt_(r) {
+  var row = findRow_('receipts', r && r.id);
+  if (row < 0) throw new Error('영수증을 찾을 수 없어요');
+  var sh = tab_('receipts');
+  sh.getRange(row, 3, 1, 5).setValues([[okDate_(r.date), clip_(r.category, 30), clip_(r.vendor, 60), clip_(r.desc, 100), Number(r.amount) || 0]]);
+  if (r.payer !== undefined) sh.getRange(row, 9).setValue(clip_(r.payer, 20));
+  if (r.usage !== undefined) sh.getRange(row, 12, 1, 2).setValues([[r.usage === '개인' ? '개인' : '단체', Number(r.people) || '']]);
+}
+function deleteReceipt_(id) {
+  var row = findRow_('receipts', id);
+  if (row < 0) return;
+  var pid = String(tab_('receipts').getRange(row, 10).getValue() || '');
+  if (pid) trash_(pid);
+  tab_('receipts').deleteRow(row);
+}
+
+/* ---------- 설정·회원 ---------- */
+function saveSettings_(settings, members) {
+  if (settings) {
+    var sh = tab_('settings');
+    if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 2).clearContent();
+    var vals = Object.keys(settings).slice(0, 20).map(function (k) { return [clip_(k, 40), clip_(settings[k], 300)]; });
+    if (vals.length) sh.getRange(2, 1, vals.length, 2).setValues(vals);
+  }
+  if (members) {
+    var ms = tab_('members');
+    if (ms.getLastRow() > 1) ms.getRange(2, 1, ms.getLastRow() - 1, 2).clearContent();
+    var mv = members.slice(0, 60).map(function (m) { return [clip_(m.name, 20), m.consent ? 'O' : '']; }).filter(function (r) { return r[0]; });
+    if (mv.length) ms.getRange(2, 1, mv.length, 2).setValues(mv);
+  }
+}
+
+/* ---------- 드라이브 사진 ---------- */
+// 산행자료/2026-12/영수증 처럼 월별 폴더에 저장
+function folder_(date, kind) {
+  var root = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('ROOT_ID'));
+  var m = String(date).slice(0, 7);
+  var mf = root.getFoldersByName(m); mf = mf.hasNext() ? mf.next() : root.createFolder(m);
+  var kf = mf.getFoldersByName(kind); return kf.hasNext() ? kf.next() : mf.createFolder(kind);
+}
+function saveImage_(b64, date, kind, name) {
+  if (String(b64).length > 6000000) throw new Error('사진이 너무 커요');
+  var blob = Utilities.newBlob(Utilities.base64Decode(b64), 'image/jpeg', String(name).replace(/[\\\/:*?"<>|]/g, '') + '.jpg');
+  return folder_(date, kind).createFile(blob).getId();
+}
+function getImage_(id) {
+  if (!id) throw new Error('사진 id가 없어요');
+  var f = DriveApp.getFileById(id);
+  // 이 앱이 만든 '산행자료' 폴더 안의 사진만 보여 줍니다
+  var rootId = PropertiesService.getScriptProperties().getProperty('ROOT_ID'), ok = false;
+  var ps = f.getParents();
+  while (ps.hasNext() && !ok) { var k = ps.next(), gp = k.getParents(); while (gp.hasNext()) { var m = gp.next(), r = m.getParents(); while (r.hasNext()) if (r.next().getId() === rootId) ok = true; } }
+  if (!ok) throw new Error('볼 수 없는 사진이에요');
+  var b = f.getBlob();
+  return { ok: true, mime: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) };
+}
+function trash_(id) { try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {} }
+
+/* ---------- 영수증 글자 읽기 (지구한바퀴와 같은 방식: 드라이브 OCR, 무료) ---------- */
+function readPhoto_(body) {
+  var b64 = String(body.image || '');
+  if (!b64) throw new Error('사진이 없어요');
+  if (b64.length > 6000000) throw new Error('사진이 너무 커요');
+  var bytes = Utilities.base64Decode(b64);
+  var token = ScriptApp.getOAuthToken();
+  var boundary = 'summit' + Date.now();
+  var meta = JSON.stringify({ name: 'Summit_영수증읽기_임시', mimeType: 'application/vnd.google-apps.document' });
+  var head = Utilities.newBlob('--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta +
+    '\r\n--' + boundary + '\r\nContent-Type: image/jpeg\r\n\r\n').getBytes();
+  var tail = Utilities.newBlob('\r\n--' + boundary + '--').getBytes();
+  var up = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=ko&fields=id', {
+    method: 'post', contentType: 'multipart/related; boundary=' + boundary, payload: head.concat(bytes, tail),
+    headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+  });
+  if (up.getResponseCode() >= 300) throw new Error('사진 올리기 실패: ' + up.getContentText().slice(0, 200));
+  var id = JSON.parse(up.getContentText()).id;
+  try {
+    var ex = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + id + '/export?mimeType=text/plain', { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+    if (ex.getResponseCode() >= 300) throw new Error('글자 꺼내기 실패: ' + ex.getContentText().slice(0, 200));
+    return { ok: true, text: ex.getContentText('UTF-8').replace(/^\uFEFF/, '') };
+  } finally {
+    UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + id, { method: 'delete', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+  }
+}
