@@ -197,7 +197,7 @@ function renderHome() {
       '<div class="trip-meta">대표자 ' + esc(t.leader || '-') + ' · ' + (t.headcount ? esc(t.headcount) + '명' : '인원 미정') + (t.course ? '<br>' + esc(t.course) : '') + '</div></div>' +
       '<div class="amt">' + won(sub) + '원</div></div>' +
       (rs.length ? '<div class="rlist">' + rs.map(function (r) {
-        return '<div class="ritem" data-rec="' + esc(r.id) + '"><div class="thumb-ph" data-img="' + esc(r.photoId || '') + '"></div><div class="rt"><div>' + esc(r.vendor || r.category) + ' <small>' + esc(r.category) + '</small></div><small>' + esc(fmtD(r.date)) + ' · ' + (r.usage === '개인' ? '혼자' : esc(r.people || '?') + '명') + ' · ' + esc(r.payer || '') + ' · ' + esc(r.payment || '') + '</small></div><div class="amt">' + won(r.amount) + '</div>' + (r.photoId ? '' : '<span class="badge warn">사진없음</span>') + '</div>';
+        return '<div class="ritem" data-rec="' + esc(r.id) + '"><div class="thumb-ph" data-img="' + esc(r.photoId || '') + '"></div><div class="rt"><div>' + esc(r.vendor || r.category) + ' <small>' + esc(r.category) + '</small></div><small>' + esc(fmtD(r.date)) + ' · ' + (r.usage === '개인' ? '혼자' : esc(r.people || '?') + '명') + ' · ' + esc(r.payer || '') + ' · ' + esc(r.payment || '') + '</small></div><div class="amt">' + won(r.amount) + '</div>' + (r.photoId ? '' : '<span class="badge warn">사진없음</span>') + '<button class="rdel" data-recdel="' + esc(r.id) + '" title="영수증 삭제">🗑</button></div>';
       }).join('') + '</div>' : '') +
       ((t.photos || []).length ? '<div class="thumbs">' + t.photos.map(function (p) { return '<div class="thumb-ph" data-img="' + esc(p) + '"></div>'; }).join('') + '</div>' : '') +
       '<div class="trip-actions"><button data-act="addRec">📸 영수증 넣기</button><button data-act="finish">✅ 산행 마무리</button><button data-act="editNotice">✏️ 공지 수정</button>' +
@@ -219,6 +219,8 @@ function hydrateThumbs(root) {
 $('tripList').addEventListener('click', function (e) {
   var card = e.target.closest('[data-trip]'); if (!card) return;
   var t = S.data.trips.find(function (x) { return x.id === card.getAttribute('data-trip'); }); if (!t) return;
+  var rdel = e.target.closest('[data-recdel]');
+  if (rdel) return deleteRec(S.data.receipts.find(function (r) { return r.id === rdel.getAttribute('data-recdel'); }));
   var rec = e.target.closest('[data-rec]');
   if (rec) return openRec(S.data.receipts.find(function (r) { return r.id === rec.getAttribute('data-rec'); }));
   var act = e.target.getAttribute('data-act');
@@ -554,7 +556,7 @@ $('td-save').addEventListener('click', function () {
 $('td-delete').addEventListener('click', function () {
   var t = S.editTrip; if (!confirm(fmtD(t.date) + ' ' + t.mountain + ' 산행과 영수증 기록을 지울까요? (드라이브 사진은 휴지통으로 가요)')) return;
   busy(true, '삭제 중…');
-  API.call('deleteTrip', { id: t.id, month: t.date.slice(0, 7) }).then(function (d) { apply(d); $('tripDialog').close(); toast('지웠어요'); })
+  adminCall('deleteTrip', { id: t.id, month: t.date.slice(0, 7) }).then(function (d) { apply(d); $('tripDialog').close(); toast('지웠어요'); })
     .catch(function (e) { toast('삭제 실패: ' + e.message); }).then(function () { busy(false); });
 });
 
@@ -581,11 +583,23 @@ $('rd-save').addEventListener('click', function () {
   busy(true, '저장 중…');
   API.call('updateReceipt', { receipt: r }).then(function (d) { apply(d); $('recDialog').close(); toast('고쳤어요'); }).catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
 });
-$('rd-delete').addEventListener('click', function () {
-  if (!confirm('이 영수증을 지울까요?')) return;
+// 지우기·설정처럼 총무 비밀번호가 필요한 요청: 비밀번호가 없거나 틀리면 물어보고 한 번 더 시도해요
+function adminCall(api, p) {
+  return API.call(api, Object.assign({}, p)).catch(function (e) {
+    if (!/비밀번호/.test(e.message)) throw e;
+    var k = prompt('총무 비밀번호를 넣어 주세요 (지우기·설정 저장에만 필요해요)');
+    if (!k) throw new Error('비밀번호를 넣지 않았어요');
+    localStorage.setItem('summit-key', k.trim());
+    return API.call(api, Object.assign({}, p));
+  });
+}
+function deleteRec(r) {
+  if (!r) return;
+  if (!confirm(fmtD(r.date) + ' ' + (r.vendor || r.category) + ' ' + won(r.amount) + '원 영수증을 지울까요?\n시트 기록이 지워지고, 드라이브의 영수증 사진도 휴지통으로 가요.')) return;
   busy(true, '삭제 중…');
-  API.call('deleteReceipt', { id: S.editRec.id }).then(function (d) { apply(d); $('recDialog').close(); toast('지웠어요'); }).catch(function (e) { toast('삭제 실패: ' + e.message); }).then(function () { busy(false); });
-});
+  adminCall('deleteReceipt', { id: r.id, month: r.date.slice(0, 7) }).then(function (d) { apply(d); if ($('recDialog').open) $('recDialog').close(); toast('지웠어요'); }).catch(function (e) { toast('삭제 실패: ' + e.message); }).then(function () { busy(false); });
+}
+$('rd-delete').addEventListener('click', function () { deleteRec(S.editRec); });
 
 /* ---------------- 결재 문서 ---------------- */
 function renderReport() {
@@ -666,12 +680,12 @@ $('s-members').addEventListener('change', function (e) {
   var ms = S.data.members.map(function (m) { return Object.assign({}, m); }); ms[+i].consent = e.target.checked; saveMembers(ms);
 });
 function saveMembers(ms) {
-  API.call('saveSettings', { members: ms }).then(function (d) { apply(d); renderSettings(); }).catch(function (e) { toast('저장 실패: ' + e.message); });
+  adminCall('saveSettings', { members: ms }).then(function (d) { apply(d); renderSettings(); }).catch(function (e) { toast('저장 실패: ' + e.message); });
 }
 $('s-save').addEventListener('click', function () {
   var s = { club: $('s-club').value.trim() || DEFAULT_SETTINGS.club, writer: $('s-writer').value.trim(), approvers: $('s-approvers').value.trim() || DEFAULT_SETTINGS.approvers, categories: $('s-categories').value.trim() || DEFAULT_SETTINGS.categories };
   busy(true, '저장 중…');
-  API.call('saveSettings', { settings: s }).then(function (d) { apply(d); toast('설정을 저장했어요'); }).catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
+  adminCall('saveSettings', { settings: s }).then(function (d) { apply(d); toast('설정을 저장했어요'); }).catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
 });
 
 /* ---------------- 화면 전환 ---------------- */
