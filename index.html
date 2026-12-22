@@ -101,6 +101,17 @@
       <h2>✍️ 누가 · 어느 산행</h2>
       <label>산행</label>
       <select id="r-trip"></select>
+      <div class="newtrip hidden" id="r-newtrip">
+        <div class="hint" style="margin-top:6px">공지 없이 다녀온 산행이면 여기서 바로 적어 주세요. 저장하면 이달 산행 목록에 같이 들어가요.</div>
+        <div class="two">
+          <div><label>산행 날짜</label><input id="nt-date" type="date"></div>
+          <div><label>참가 인원</label><input id="nt-count" type="number" min="1" inputmode="numeric" placeholder="예: 8"></div>
+        </div>
+        <label>산 이름</label><input id="nt-mountain" placeholder="예: 북한산">
+        <label>대표자</label>
+        <select id="nt-leader" class="name-select"></select>
+        <input id="nt-leader-new" class="new-name hidden" placeholder="새 이름 입력" style="margin-top:8px">
+      </div>
       <label>결제한 사람</label>
       <select id="r-payer" class="name-select"></select>
       <input id="r-payer-new" class="new-name hidden" placeholder="새 이름 입력" style="margin-top:8px">
