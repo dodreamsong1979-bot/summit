@@ -174,6 +174,8 @@ function saveTrip_(t, newPhotos) {
   var vals = TRIP_KEYS.map(function (k) {
     if (k === 'photos') return photos.join(',');
     if (k === 'updated') return new Date();
+    // 시간·회비는 시트가 숫자/시각으로 바꾸지 않게 글자로 저장 (시각으로 바뀌면 33분 어긋나 읽혀요)
+    if ((k === 'meetTime' || k === 'fee') && cur[k]) return "'" + cur[k];
     return cur[k] == null ? '' : cur[k];
   });
   if (row > 0) sh.getRange(row, 1, 1, vals.length).setValues([vals]);
