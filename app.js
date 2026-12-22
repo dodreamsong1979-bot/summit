@@ -144,9 +144,10 @@ API.img = function (id) {
 /* ---------------- 불러오기 ---------------- */
 function load() {
   $('monthLabel').textContent = S.month.replace('-', '년 ') + '월';
-  if (!API.demo() && !Server.key()) { go('settings'); toast('설정에서 총무 비밀번호를 먼저 넣어 주세요'); return Promise.resolve(); }
   busy(true, '불러오는 중…');
-  return API.data(S.month).then(function (d) { apply(d); }).catch(function (e) { toast('불러오기 실패: ' + e.message); }).then(function () { busy(false); });
+  return API.data(S.month).then(function (d) { apply(d); }).catch(function (e) {
+    toast('불러오기 실패: ' + e.message);
+  }).then(function () { busy(false); });
 }
 function apply(d) {
   if (!d) return;
@@ -675,3 +676,4 @@ $('viewerClose').addEventListener('click', function () { $('viewer').close(); })
 if (API.demo()) { $('modeBar').textContent = '체험 모드: 이 기기에만 저장돼요 (구글 연결 전)'; $('modeBar').classList.remove('hidden'); }
 fillNotice(null);
 load();
+

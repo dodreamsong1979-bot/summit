@@ -57,7 +57,7 @@ function setup() {
 function doGet(e) {
   var q = (e && e.parameter) || {};
   try {
-    auth_(q.key);
+    // 보기는 비밀번호 없이 누구나 (회원들이 링크로 열어요)
     if (q.api === 'data') return json_(getData_(q.month));
     if (q.api === 'img') return json_(getImage_(q.id));
     return json_({ ok: true, app: 'Hanwha Vision Summit' });
@@ -67,7 +67,8 @@ function doGet(e) {
 function doPost(e) {
   try {
     var b = JSON.parse(e.postData.contents);
-    auth_(b.key);
+    // 올리기(공지·영수증·사진)는 비밀번호 없이, 지우기와 설정 바꾸기만 총무 비밀번호가 필요해요
+    if (ADMIN_APIS.indexOf(b.api) >= 0) auth_(b.key);
     if (b.api === 'ocr') return json_(readPhoto_(b));
     var lock = LockService.getScriptLock();
     lock.waitLock(20000);
@@ -85,6 +86,7 @@ function doPost(e) {
   } catch (err) { return json_({ error: String(err.message || err) }); }
 }
 
+var ADMIN_APIS = ['deleteTrip', 'deleteReceipt', 'saveSettings'];
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function auth_(key) {
   if (APP_KEY === 'change-me') throw new Error('Apps Script 코드의 APP_KEY 를 먼저 바꿔 주세요');
