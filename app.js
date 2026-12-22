@@ -343,7 +343,15 @@ function addFiles(files) {
     shrink(f).then(function (src) {
       var it = newItem(src); S.items.push(it); renderReceiptItems();
       if (API.demo()) { it.state = 'manual'; renderReceiptItems(); return; }
-      API.call('ocr', { image: b64(src) }).then(function (d) {
+      API.call('ocr', { image: b64(src), categories: list(settings().categories) }).then(function (d) {
+        var a = d.ai, cats = list(settings().categories);
+        if (a && a.amount) {
+          it.amount = a.amount; if (a.date) it.date = a.date; if (a.vendor) it.vendor = a.vendor;
+          if (a.items && !it.desc) it.desc = a.items;
+          if (cats.indexOf(a.category) >= 0) it.category = a.category; else { var g0 = guessCategory((a.text || '') + ' ' + (a.items || ''), a.vendor); if (g0) it.category = g0; }
+          if (a.people > 1 && !it.people) it.people = a.people;
+          it.state = 'read'; it.by = 'ai'; return;
+        }
         var p = parseReceipt(d.text || '');
         if (p.amount) it.amount = p.amount; if (p.date) it.date = p.date; if (p.vendor) it.vendor = p.vendor;
         var g = guessCategory(d.text || '', p.vendor); if (g) it.category = g;
@@ -355,14 +363,20 @@ function addFiles(files) {
 // 영수증 글자에서 금액·날짜·상호 찾기
 function parseReceipt(text) {
   var lines = String(text).split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
-  var num = function (s) { var m = String(s).replace(/\s/g, '').match(/(\d{1,3}(,\d{3})+|\d{3,8})(원)?/g); return m ? m.map(function (x) { return +x.replace(/[,원]/g, ''); }) : []; };
-  var amount = 0, keys = /(합\s*계|총\s*액|총\s*금\s*액|결\s*제\s*금\s*액|받을\s*금액|판매\s*금액|승인\s*금액|청구\s*금액|TOTAL)/i;
-  for (var i = 0; i < lines.length && !amount; i++) {
-    if (keys.test(lines[i])) {
-      var ns = num(lines[i]).concat(num(lines[i + 1] || '')).filter(function (n) { return n >= 100 && n < 10000000; });
-      if (ns.length) amount = Math.max.apply(null, ns);
+  // 121,000 / 121.000(점으로 찍힌 쉼표) / 121000 모두 금액으로 읽기
+  var num = function (s) { var m = String(s).replace(/\s/g, '').match(/(\d{1,3}([,.]\d{3})+(?!\d)|\d{3,8})(원)?/g); return m ? m.map(function (x) { return +x.replace(/[,.원]/g, ''); }) : []; };
+  // 먼저 합계·받을금액, 그다음 결제·승인금액 순서로 찾고, 글자 옆 또는 아래 두 줄 안의 숫자를 봐요
+  var amount = 0, keyGroups = [/(합\s*계|총\s*액|총\s*금\s*액|받을\s*금액|청구\s*금액|TOTAL)/i, /(결\s*제\s*금\s*액|승인\s*금액|판매\s*금액)/];
+  keyGroups.forEach(function (keys) {
+    for (var i = 0; i < lines.length && !amount; i++) {
+      if (keys.test(lines[i]) && !/(과세|부가|면세|공급)/.test(lines[i])) {
+        var ns = num(lines[i].replace(keys, ' ')), k2 = 1;
+        while (!ns.length && k2 <= 2) { if (/[가-힣]{2,}/.test(lines[i + k2] || '') && !num(lines[i + k2]).length) { k2++; continue; } ns = num(lines[i + k2] || ''); k2++; }
+        ns = ns.filter(function (n) { return n >= 100 && n < 10000000; });
+        if (ns.length) amount = Math.max.apply(null, ns);
+      }
     }
-  }
+  });
   if (!amount) {
     var all = []; lines.forEach(function (l) { if (!/(전화|TEL|사업자|번호|카드|승인번호|\d{2,4}-\d{2,4}-\d{4})/i.test(l)) all = all.concat(num(l).filter(function (n) { return n >= 100 && n < 5000000 && n % 10 === 0; })); });
     if (all.length) amount = Math.max.apply(null, all);
@@ -371,7 +385,7 @@ function parseReceipt(text) {
   while (!date && (dm = re.exec(String(text)))) { var y = +dm[1]; if (y < 100) y += 2000; var mo = +dm[2], dd = +dm[3]; if (y >= 2020 && y <= 2099 && mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31) date = y + '-' + String(mo).padStart(2, '0') + '-' + String(dd).padStart(2, '0'); }
   var vendor = '';
   for (var k = 0; k < lines.length; k++) {
-    var m = lines[k].match(/(상\s*호|가맹점명?|매장명)\s*[:：]?\s*(.+)/);
+    var m = lines[k].match(/(상\s*호|가맹점명?|매장명)\s*[\]】)]?\s*[:：]?\s*(.+)/);
     if (m && m[2].trim().length > 1) { vendor = m[2].trim(); break; }
   }
   if (!vendor) vendor = (lines.find(function (l) { return /[가-힣A-Za-z]{2,}/.test(l) && !/(영수증|receipt|고객|매출|카드|전표|사업자|주소|전화)/i.test(l); }) || '');
@@ -381,11 +395,19 @@ function parseReceipt(text) {
 function guessCategory(text, vendor) {
   var cats = list(settings().categories), t = String(text) + ' ' + String(vendor || '');
   var pick = function (re) { return cats.find(function (c) { return re.test(c); }); };
-  if (/(버스|고속|시외|택시|티머니|교통|코레일|KTX|SRT|주차|톨게이트|하이패스|주유)/i.test(t)) return pick(/교통|버스/);
-  if (/(커피|카페|CAFE|COFFEE|스타벅스|이디야|메가|투썸|빽다방|음료|아메리카노|라떼|편의점|GS25|CU|세븐일레븐|이마트24|생수|막걸리|맥주)/i.test(t)) return pick(/음료|간식/);
-  if (/(입장|관람|매표|입산|케이블카)/.test(t)) return pick(/입장/);
-  if (/(식당|국수|칼국수|고기|갈비|한식|분식|김밥|찌개|국밥|치킨|중국|짜장|횟집|정식|백반|식사|면옥|냉면|두부|보쌈|족발|막국수|파전)/.test(t)) return pick(/식/);
-  return '';
+  // 낱말이 가장 많이 나온 쪽으로 골라요 (가게 이름은 두 배로 쳐요)
+  var rules = [
+    [/(버스|고속|시외|택시|티머니|교통|코레일|KTX|SRT|주차|톨게이트|하이패스|주유)/gi, /교통|버스/],
+    [/(커피|카페|CAFE|COFFEE|스타벅스|이디야|메가|투썸|빽다방|아메리카노|라떼|편의점|GS25|CU|세븐일레븐|이마트24|생수)/gi, /음료|간식/],
+    [/(입장|관람|매표|입산|케이블카)/g, /입장/],
+    [/(식당|국수|칼국수|고기|갈비|한식|분식|김밥|찌개|국밥|치킨|중국|짜장|횟집|정식|백반|식사|면옥|냉면|두부|보쌈|족발|막국수|파전|전\b|비빔밥|제육|묵|공기밥|정식|탕|산채)/g, /식/]
+  ];
+  var best = '', bestN = 0;
+  rules.forEach(function (r) {
+    var n = (t.match(r[0]) || []).length + (String(vendor || '').match(r[0]) || []).length;
+    if (n > bestN) { bestN = n; best = pick(r[1]) || best; }
+  });
+  return best;
 }
 function perText(it) {
   var a = +it.amount || 0, n = it.usage === '개인' ? 1 : (+it.people || 0);
@@ -396,7 +418,7 @@ function renderReceiptItems() {
   var cats = list(settings().categories);
   var box = $('r-items');
   box.innerHTML = S.items.map(function (it) {
-    var st = { reading: '🔎 글자 읽는 중…', read: '✅ 읽었어요. 확인해 주세요', unread: '✏️ 금액을 못 읽었어요. 직접 넣어 주세요', manual: '✏️ 직접 입력' }[it.state] || '';
+    var st = { reading: '🔎 영수증 읽는 중…', read: it.by === 'ai' ? '🤖 AI가 읽었어요. 확인해 주세요' : '✅ 읽었어요. 확인해 주세요', unread: '✏️ 금액을 못 읽었어요. 직접 넣어 주세요', manual: '✏️ 직접 입력' }[it.state] || '';
     return '<div class="ocr-item" data-id="' + it.id + '">' +
       (it.src ? '<img class="thumb" src="' + it.src + '" alt="" style="width:68px;height:68px;object-fit:cover;border-radius:10px">' : '<div class="thumb-ph" style="display:flex;align-items:center;justify-content:center;font-size:12px;color:#999">사진 없음</div>') +
       '<div class="f"><div class="st">' + st + '</div>' +

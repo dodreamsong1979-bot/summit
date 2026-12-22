@@ -267,7 +267,73 @@ function getImage_(id) {
 function trash_(id) { try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {} }
 
 /* ---------- 영수증 글자 읽기 (지구한바퀴와 같은 방식: 드라이브 OCR, 무료) ---------- */
+// ---- 영수증 읽기 ----
+// ① 제미나이(AI)로 읽기: 스크립트 속성 GEMINI_KEY 에 키가 있으면 사용 (금액·날짜·상호·항목을 바로 골라 줌)
+// ② 키가 없거나 AI가 실패하면 구글 드라이브 글자 읽기(OCR)로 읽기
+var AI_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 function readPhoto_(body) {
+  var key = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
+  var aiErr = '';
+  if (key) {
+    try { var ai = readByAI_(body, key); if (ai) return { ok: true, by: 'ai', ai: ai, text: ai.text || '' }; }
+    catch (err) { aiErr = String(err.message || err); }
+  }
+  var r = readByOCR_(body);
+  r.by = 'ocr'; if (aiErr) r.aiError = aiErr.slice(0, 200);
+  return r;
+}
+function readByAI_(body, key) {
+  var b64 = String(body.image || '');
+  if (!b64) throw new Error('사진이 없어요');
+  var cats = (body.categories || ['식사', '음료·간식', '버스·교통', '입장료', '기타']).join(', ');
+  var prompt = '한국 영수증(또는 카드 전표) 사진이에요. 아래 JSON 하나만 돌려주세요.\n' +
+    '{"amount": 최종 결제한 총금액(숫자, 원 단위, 부가세 포함, 거스름돈·받은돈 아님), ' +
+    '"date": "YYYY-MM-DD" (사용한 날짜, 모르면 ""), ' +
+    '"vendor": 가게 이름(상호, 모르면 ""), ' +
+    '"category": 다음 중 하나 [' + cats + '], ' +
+    '"people": 몇 명이 먹었는지 짐작되면 숫자(예: 2인분·4명 표시), 모르면 0, ' +
+    '"items": 산 품목 이름들을 쉼표로 짧게, ' +
+    '"text": 영수증 글자 중 중요한 줄들}\n금액이 여러 개면 "합계/결제금액/받을금액" 중 실제로 낸 돈을 고르세요.';
+  var payload = {
+    contents: [{ parts: [{ inline_data: { mime_type: 'image/jpeg', data: b64 } }, { text: prompt }] }],
+    generationConfig: { responseMimeType: 'application/json', temperature: 0 }
+  };
+  var last = '';
+  for (var i = 0; i < AI_MODELS.length; i++) {
+    var res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + AI_MODELS[i] + ':generateContent', {
+      method: 'post', contentType: 'application/json', payload: JSON.stringify(payload),
+      headers: { 'x-goog-api-key': key }, muteHttpExceptions: true
+    });
+    var code = res.getResponseCode();
+    if (code === 404) { last = AI_MODELS[i] + ' 모델 없음'; continue; }
+    if (code >= 300) throw new Error('AI 읽기 실패(' + code + '): ' + res.getContentText().slice(0, 150));
+    var j = JSON.parse(res.getContentText());
+    var t = (((j.candidates || [])[0] || {}).content || {}).parts;
+    t = t && t.map(function (p) { return p.text || ''; }).join('');
+    if (!t) throw new Error('AI가 답을 주지 않았어요');
+    t = t.replace(/^```(json)?/i, '').replace(/```\s*$/, '').trim();
+    var o = JSON.parse(t);
+    var amt = Math.round(+String(o.amount || 0).replace(/[^\d.]/g, '') || 0);
+    return {
+      amount: amt, date: /^20\d{2}-\d{2}-\d{2}$/.test(o.date || '') ? o.date : '',
+      vendor: String(o.vendor || '').slice(0, 30), category: String(o.category || ''),
+      people: Math.max(0, Math.round(+o.people || 0)), items: String(o.items || '').slice(0, 60),
+      text: String(o.text || '').slice(0, 1500), model: AI_MODELS[i]
+    };
+  }
+  throw new Error(last || 'AI 모델을 찾지 못했어요');
+}
+// 편집기에서 실행해 보는 용도: 키가 잘 들어갔는지 확인 (보기 → 실행 로그)
+function testAI() {
+  var key = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
+  if (!key) { Logger.log('GEMINI_KEY 가 아직 없어요. 프로젝트 설정 → 스크립트 속성에 넣어 주세요.'); return; }
+  var res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + AI_MODELS[0] + ':generateContent', {
+    method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key }, muteHttpExceptions: true,
+    payload: JSON.stringify({ contents: [{ parts: [{ text: '"준비됐어요" 라고만 답해 주세요' }] }] })
+  });
+  Logger.log(res.getResponseCode() + ' ' + res.getContentText().slice(0, 300));
+}
+function readByOCR_(body) {
   var b64 = String(body.image || '');
   if (!b64) throw new Error('사진이 없어요');
   if (b64.length > 6000000) throw new Error('사진이 너무 커요');
