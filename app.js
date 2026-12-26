@@ -720,12 +720,21 @@ var NEWYEAR_HEROES = [
   var newyear = (m === 12 && dd >= 26) || m === 1, xmas = m === 12 && dd < 26;
   var hero = $('hero');
   if (newyear) {
-    var ny = NEWYEAR_HEROES[Math.floor(Math.random() * NEWYEAR_HEROES.length)];
+    // 6장을 5초마다 차례로 넘기고, 끝나면 처음부터 반복 (사진이 겹치며 바뀌어요)
     hero.classList.add('newyear');
-    hero.style.backgroundImage = 'url(' + ny.src + ')';
-    if (ny.pos) hero.style.backgroundPosition = ny.pos;
     hero.querySelector('.hero-cap b').textContent = 'Happy New Year 2027, Summit! 🌅';
-    if (ny.credit) { var cr = document.createElement('small'); cr.className = 'hero-credit'; cr.textContent = ny.credit; hero.appendChild(cr); }
+    var layers = [0, 1].map(function () { var l = document.createElement('div'); l.className = 'hero-slide'; hero.insertBefore(l, hero.firstChild); return l; });
+    var cr = document.createElement('small'); cr.className = 'hero-credit'; hero.appendChild(cr);
+    NEWYEAR_HEROES.forEach(function (h) { var im = new Image(); im.src = h.src; });
+    var idx = Math.floor(Math.random() * NEWYEAR_HEROES.length), top = 0;
+    var show = function () {
+      var h = NEWYEAR_HEROES[idx], l = layers[top];
+      l.style.backgroundImage = 'url(' + h.src + ')'; l.style.backgroundPosition = h.pos || 'center';
+      l.classList.add('on'); layers[1 - top].classList.remove('on');
+      cr.textContent = h.credit || ''; cr.style.display = h.credit ? '' : 'none';
+      top = 1 - top; idx = (idx + 1) % NEWYEAR_HEROES.length;
+    };
+    show(); setInterval(show, 5000);
     return;
   }
   if (!xmas) { hero.style.backgroundImage = 'url(img/hero-' + (1 + Math.floor(Math.random() * 2)) + '.jpg)'; return; }

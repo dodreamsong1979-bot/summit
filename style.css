@@ -161,3 +161,7 @@ table.dt tr.tot td{font-weight:800;background:#f7f7f7}
 
 .hero.newyear .hero-cap b{color:#ffd27a}
 .hero-credit{position:absolute;top:6px;right:8px;font-size:9px;color:rgba(255,255,255,.75);text-shadow:0 1px 2px rgba(0,0,0,.6)}
+
+.hero-slide{position:absolute;inset:0;background:center/cover no-repeat;opacity:0;transition:opacity 1.2s ease}
+.hero-slide.on{opacity:1}
+.hero.newyear .hero-cap,.hero.newyear .hero-credit{z-index:1}
