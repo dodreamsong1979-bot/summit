@@ -707,12 +707,12 @@ $('viewerClose').addEventListener('click', function () { $('viewer').close(); })
 // 대문: 크리스마스 시즌(12/1~1/6)에는 트리 영상·사진, 그 밖에는 동아리 반다나 두 장 중 하나
 // 신년 표지 사진: 1~4 위키미디어 공용(CC BY-SA 4.0), 5 TJ님 사진, 6 붉은 양의 해(CC BY 2.0). 작가 이름을 함께 표시해요
 var NEWYEAR_HEROES = [
-  { src: 'img/ny-1.jpg', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-2.jpg', pos: 'center 45%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-3.jpg', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-4.jpg', pos: 'center 60%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-5.jpg', pos: 'center 45%', credit: '' },
-  { src: 'img/ny-6.jpg', pos: 'center 55%', credit: 'Photo: Tim Green / CC BY 2.0' }
+  { src: 'img/ny-1.jpg', msg: '새해 첫 해처럼, 우리 모두 힘차게 떠오르길', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-2.jpg', msg: '함께 오르면 어떤 겨울 산도 두렵지 않아요', pos: 'center 45%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-3.jpg', msg: '한 걸음 한 걸음, 2027년에도 정상까지', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-4.jpg', msg: '구름 위 봉우리처럼 더 높이, 더 멀리', pos: 'center 60%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-5.jpg', msg: '올해도 산 위에서 첫 해를 함께 맞아요', pos: 'center 45%', credit: '' },
+  { src: 'img/ny-6.jpg', msg: '붉은 양의 해, 따뜻하고 넉넉한 한 해 되세요', pos: 'center 55%', credit: 'Photo: Tim Green / CC BY 2.0' }
 ];
 (function () {
   var d = new Date(), m = d.getMonth() + 1, dd = d.getDate();
@@ -720,21 +720,49 @@ var NEWYEAR_HEROES = [
   var newyear = (m === 12 && dd >= 26) || m === 1, xmas = m === 12 && dd < 26;
   var hero = $('hero');
   if (newyear) {
-    // 6장을 5초마다 차례로 넘기고, 끝나면 처음부터 반복 (사진이 겹치며 바뀌어요)
-    hero.classList.add('newyear');
+    // 지구한바퀴 리캡처럼: 위쪽 진행 막대, 천천히 확대되는 사진, 4.5초마다 다음 장, 끝나면 처음부터 반복
+    // 화면 왼쪽·오른쪽을 누르면 이전·다음 사진, ❚❚ 버튼으로 멈춤/다시 재생
+    hero.classList.add('newyear', 'rc');
     hero.querySelector('.hero-cap b').textContent = 'Happy New Year 2027, Summit! 🌅';
-    var layers = [0, 1].map(function () { var l = document.createElement('div'); l.className = 'hero-slide'; hero.insertBefore(l, hero.firstChild); return l; });
-    var cr = document.createElement('small'); cr.className = 'hero-credit'; hero.appendChild(cr);
-    NEWYEAR_HEROES.forEach(function (h) { var im = new Image(); im.src = h.src; });
-    var idx = Math.floor(Math.random() * NEWYEAR_HEROES.length), top = 0;
-    var show = function () {
-      var h = NEWYEAR_HEROES[idx], l = layers[top];
-      l.style.backgroundImage = 'url(' + h.src + ')'; l.style.backgroundPosition = h.pos || 'center';
-      l.classList.add('on'); layers[1 - top].classList.remove('on');
-      cr.textContent = h.credit || ''; cr.style.display = h.credit ? '' : 'none';
-      top = 1 - top; idx = (idx + 1) % NEWYEAR_HEROES.length;
+    var RC = { i: 0, h: null, paused: false, ms: 4500, t0: 0, left: 0 };
+    var bars = document.createElement('div'); bars.className = 'rc-bars';
+    var slides = document.createElement('div'); slides.className = 'rc-slides';
+    NEWYEAR_HEROES.forEach(function (h) {
+      var sl = document.createElement('div'); sl.className = 'rc-s';
+      var im = document.createElement('img'); im.className = 'kb'; im.src = h.src; im.alt = ''; if (h.pos) im.style.objectPosition = h.pos;
+      sl.appendChild(im); slides.appendChild(sl);
+      var bi = document.createElement('i'); bi.appendChild(document.createElement('b')); bars.appendChild(bi);
+    });
+    var cr = document.createElement('small'); cr.className = 'hero-credit';
+    var msg = document.createElement('div'); msg.className = 'rc-msg';
+    var cap = hero.querySelector('.hero-cap'); cap.insertBefore(msg, cap.querySelector('#heroSub'));
+    var navL = document.createElement('div'); navL.className = 'rc-nav l';
+    var navR = document.createElement('div'); navR.className = 'rc-nav r';
+    var pp = document.createElement('button'); pp.className = 'rc-pp'; pp.type = 'button'; pp.textContent = '❚❚';
+    hero.insertBefore(slides, hero.firstChild);
+    [bars, cr, navL, navR, pp].forEach(function (e) { hero.appendChild(e); });
+    var rcShow = function (i) {
+      var n = NEWYEAR_HEROES.length; RC.i = (i + n) % n;
+      var ss = slides.children, bs = bars.children;
+      Array.prototype.forEach.call(ss, function (e, k) { e.classList.toggle('on', k === RC.i); });
+      Array.prototype.forEach.call(bs, function (e, k) {
+        e.className = k < RC.i ? 'done' : ''; var bb = e.firstChild; bb.style.animation = 'none'; void bb.offsetWidth; bb.style.animation = '';
+        if (k === RC.i) { e.className = 'on'; bb.style.animationDuration = RC.ms + 'ms'; }
+      });
+      var im = ss[RC.i].querySelector('img'); im.style.animation = 'none'; void im.offsetWidth; im.style.animation = '';
+      var h = NEWYEAR_HEROES[RC.i]; msg.textContent = h.msg || ''; msg.style.animation = 'none'; void msg.offsetWidth; msg.style.animation = ''; cr.textContent = h.credit || ''; cr.style.display = h.credit ? '' : 'none';
+      clearTimeout(RC.h); RC.t0 = Date.now(); RC.left = RC.ms;
+      if (!RC.paused) RC.h = setTimeout(function () { rcShow(RC.i + 1); }, RC.ms);
     };
-    show(); setInterval(show, 5000);
+    var rcGo = function (d) { RC.paused = false; hero.classList.remove('paused'); pp.textContent = '❚❚'; rcShow(RC.i + d); };
+    navL.addEventListener('click', function () { rcGo(-1); });
+    navR.addEventListener('click', function () { rcGo(1); });
+    pp.addEventListener('click', function () {
+      RC.paused = !RC.paused; hero.classList.toggle('paused', RC.paused); pp.textContent = RC.paused ? '▶' : '❚❚';
+      if (RC.paused) { clearTimeout(RC.h); RC.left -= Date.now() - RC.t0; }
+      else { RC.t0 = Date.now(); RC.h = setTimeout(function () { rcShow(RC.i + 1); }, Math.max(200, RC.left)); }
+    });
+    rcShow(0);
     return;
   }
   if (!xmas) { hero.style.backgroundImage = 'url(img/hero-' + (1 + Math.floor(Math.random() * 2)) + '.jpg)'; return; }

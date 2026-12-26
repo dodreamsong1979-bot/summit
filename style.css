@@ -162,6 +162,28 @@ table.dt tr.tot td{font-weight:800;background:#f7f7f7}
 .hero.newyear .hero-cap b{color:#ffd27a}
 .hero-credit{position:absolute;top:6px;right:8px;font-size:9px;color:rgba(255,255,255,.75);text-shadow:0 1px 2px rgba(0,0,0,.6)}
 
-.hero-slide{position:absolute;inset:0;background:center/cover no-repeat;opacity:0;transition:opacity 1.2s ease}
-.hero-slide.on{opacity:1}
-.hero.newyear .hero-cap,.hero.newyear .hero-credit{z-index:1}
+
+/* 신년 표지 슬라이드 (지구한바퀴 리캡 방식) */
+.hero.rc{height:auto;aspect-ratio:4/5;max-height:72vh;user-select:none}
+.rc-slides,.rc-s{position:absolute;inset:0}
+.rc-s{opacity:0;transition:opacity .7s}
+.rc-s.on{opacity:1}
+.rc-s img{width:100%;height:100%;object-fit:cover;display:block;transform:scale(1.02)}
+.rc-s.on img.kb{animation:kb 6s ease-out forwards}
+@keyframes kb{from{transform:scale(1.02)}to{transform:scale(1.14) translate(-1.5%,-1.5%)}}
+.rc-bars{position:absolute;top:8px;left:8px;right:8px;display:flex;gap:4px;z-index:3}
+.rc-bars i{flex:1;height:3px;background:rgba(255,255,255,.35);border-radius:2px;overflow:hidden}
+.rc-bars i b{display:block;height:100%;width:0;background:#fff}
+.rc-bars i.done b{width:100%}
+.rc-bars i.on b{animation:prog linear forwards}
+@keyframes prog{to{width:100%}}
+.hero.rc.paused .rc-bars i.on b,.hero.rc.paused .rc-s.on img.kb{animation-play-state:paused}
+.rc-nav{position:absolute;top:0;bottom:0;width:40%;z-index:2}
+.rc-nav.l{left:0}.rc-nav.r{right:0}
+.rc-pp{position:absolute;top:18px;right:10px;z-index:4;border:0;background:rgba(0,0,0,.35);color:#fff;border-radius:14px;font-size:11px;padding:4px 9px;cursor:pointer}
+.hero.rc .hero-cap{z-index:1}
+.hero.rc .hero-credit{top:20px;left:12px;right:auto;z-index:3}
+.hero.rc.on-cap .hero-cap{animation:up .8s ease-out}
+.rc-msg{font-size:17px;font-weight:800;line-height:1.4;margin:6px 0 4px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.6);animation:up .8s ease-out}
+@keyframes up{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
+.hero.rc .hero-cap{padding-top:50px}
