@@ -158,3 +158,6 @@ table.dt tr.tot td{font-weight:800;background:#f7f7f7}
 
 .rdel{flex:none;border:0;background:transparent;font-size:18px;padding:6px 4px;margin-left:4px;cursor:pointer;opacity:.7}
 .rdel:hover{opacity:1}
+
+.hero.newyear .hero-cap b{color:#ffd27a}
+.hero-credit{position:absolute;top:6px;right:8px;font-size:9px;color:rgba(255,255,255,.75);text-shadow:0 1px 2px rgba(0,0,0,.6)}

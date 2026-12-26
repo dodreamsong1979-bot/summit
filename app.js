@@ -705,9 +705,27 @@ $('viewerClose').addEventListener('click', function () { $('viewer').close(); })
 
 // 대문: 동아리 반다나 두 장 중 하나
 // 대문: 크리스마스 시즌(12/1~1/6)에는 트리 영상·사진, 그 밖에는 동아리 반다나 두 장 중 하나
+// 신년 표지 사진 (위키미디어 공용, CC BY-SA 4.0 — 작가 이름을 함께 표시해요)
+var NEWYEAR_HEROES = [
+  { src: 'img/ny-1.jpg', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-2.jpg', pos: 'center 45%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-3.jpg', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-4.jpg', pos: 'center 60%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' }
+];
 (function () {
-  var d = new Date(), m = d.getMonth() + 1, xmas = m === 12 || (m === 1 && d.getDate() <= 6);
+  var d = new Date(), m = d.getMonth() + 1, dd = d.getDate();
+  // 신년 표지: 12/30 ~ 1/31, 크리스마스 표지: 12/1 ~ 12/29
+  var newyear = (m === 12 && dd >= 30) || m === 1, xmas = m === 12 && dd < 30;
   var hero = $('hero');
+  if (newyear) {
+    var ny = NEWYEAR_HEROES[Math.floor(Math.random() * NEWYEAR_HEROES.length)];
+    hero.classList.add('newyear');
+    hero.style.backgroundImage = 'url(' + ny.src + ')';
+    if (ny.pos) hero.style.backgroundPosition = ny.pos;
+    hero.querySelector('.hero-cap b').textContent = 'Happy New Year 2027, Summit! 🌅';
+    var cr = document.createElement('small'); cr.className = 'hero-credit'; cr.textContent = ny.credit; hero.appendChild(cr);
+    return;
+  }
   if (!xmas) { hero.style.backgroundImage = 'url(img/hero-' + (1 + Math.floor(Math.random() * 2)) + '.jpg)'; return; }
   hero.classList.add('xmas');
   if (Math.random() < 0.5) { hero.style.backgroundImage = 'url(img/xmas-photo.jpg)'; }
