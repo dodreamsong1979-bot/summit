@@ -705,13 +705,14 @@ $('viewerClose').addEventListener('click', function () { $('viewer').close(); })
 
 // 대문: 동아리 반다나 두 장 중 하나
 // 대문: 크리스마스 시즌(12/1~1/6)에는 트리 영상·사진, 그 밖에는 동아리 반다나 두 장 중 하나
-// 신년 표지 사진 (위키미디어 공용, CC BY-SA 4.0 — 작가 이름을 함께 표시해요)
+// 신년 표지 사진: 1~4 위키미디어 공용(CC BY-SA 4.0), 5 TJ님 사진, 6 붉은 양의 해(CC BY 2.0). 작가 이름을 함께 표시해요
 var NEWYEAR_HEROES = [
   { src: 'img/ny-1.jpg', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
   { src: 'img/ny-2.jpg', pos: 'center 45%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
   { src: 'img/ny-3.jpg', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
   { src: 'img/ny-4.jpg', pos: 'center 60%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-5.jpg', pos: 'center 45%', credit: '' }
+  { src: 'img/ny-5.jpg', pos: 'center 45%', credit: '' },
+  { src: 'img/ny-6.jpg', pos: 'center 55%', credit: 'Photo: Tim Green / CC BY 2.0' }
 ];
 (function () {
   var d = new Date(), m = d.getMonth() + 1, dd = d.getDate();
