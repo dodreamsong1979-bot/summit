@@ -162,7 +162,7 @@ function renderHome() {
   var trips = S.data.trips, recs = S.data.receipts;
   var total = recs.reduce(function (s, r) { return s + (+r.amount || 0); }, 0);
   var noImg = recs.filter(function (r) { return !r.photoId; }).length;
-  $('heroSub').textContent = settings().club + ' · ' + S.month.replace('-', '년 ') + '월 산행 ' + trips.length + '회';
+  $('heroSub').textContent = settings().club;
   $('stats').innerHTML =
     '<div class="stat"><div class="v">' + trips.length + '회</div><div class="l">산행</div></div>' +
     '<div class="stat"><div class="v">' + recs.length + '건</div><div class="l">영수증' + (noImg ? ' · 사진없음 ' + noImg : '') + '</div></div>' +
