@@ -716,8 +716,8 @@ var NEWYEAR_HEROES = [
 ];
 (function () {
   var d = new Date(), m = d.getMonth() + 1, dd = d.getDate();
-  // 신년 표지: 12/30 ~ 1/31, 크리스마스 표지: 12/1 ~ 12/29
-  var newyear = (m === 12 && dd >= 30) || m === 1, xmas = m === 12 && dd < 30;
+  // 신년 표지: 12/26 ~ 1/31, 크리스마스 표지: 12/1 ~ 12/25
+  var newyear = (m === 12 && dd >= 26) || m === 1, xmas = m === 12 && dd < 26;
   var hero = $('hero');
   if (newyear) {
     var ny = NEWYEAR_HEROES[Math.floor(Math.random() * NEWYEAR_HEROES.length)];
