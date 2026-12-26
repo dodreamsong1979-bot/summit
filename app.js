@@ -707,12 +707,12 @@ $('viewerClose').addEventListener('click', function () { $('viewer').close(); })
 // 대문: 크리스마스 시즌(12/1~1/6)에는 트리 영상·사진, 그 밖에는 동아리 반다나 두 장 중 하나
 // 신년 표지 사진: 1~4 위키미디어 공용(CC BY-SA 4.0), 5 TJ님 사진, 6 붉은 양의 해(CC BY 2.0). 작가 이름을 함께 표시해요
 var NEWYEAR_HEROES = [
-  { src: 'img/ny-1.jpg', msg: '새해 첫 해처럼, 우리 모두 힘차게 떠오르길', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-2.jpg', msg: '함께 오르면 어떤 겨울 산도 두렵지 않아요', pos: 'center 45%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-3.jpg', msg: '한 걸음 한 걸음, 2027년에도 정상까지', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-4.jpg', msg: '구름 위 봉우리처럼 더 높이, 더 멀리', pos: 'center 60%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-5.jpg', msg: '올해도 산 위에서 첫 해를 함께 맞아요', pos: 'center 45%', credit: '' },
-  { src: 'img/ny-6.jpg', msg: '붉은 양의 해, 따뜻하고 넉넉한 한 해 되세요', pos: 'center 55%', credit: 'Photo: Tim Green / CC BY 2.0' }
+  { src: 'img/ny-1.jpg', msg: '새해 첫 해처럼, 우리 모두 힘차게 떠오르길', pos: '70% 50%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-2.jpg', msg: '함께 오르면 어떤 겨울 산도 두렵지 않아요', pos: '12% 50%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-3.jpg', msg: '한 걸음 한 걸음, 2027년에도 정상까지', pos: '75% 50%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-4.jpg', msg: '구름 위 봉우리처럼 더 높이, 더 멀리', pos: '60% 50%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-5.jpg', msg: '올해도 산 위에서 첫 해를 함께 맞아요', pos: '78% 50%', credit: '' },
+  { src: 'img/ny-6.jpg', msg: '붉은 양의 해, 따뜻하고 넉넉한 한 해 되세요', pos: '50% 50%', credit: 'Photo: Tim Green / CC BY 2.0' }
 ];
 (function () {
   var d = new Date(), m = d.getMonth() + 1, dd = d.getDate();
