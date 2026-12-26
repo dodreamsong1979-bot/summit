@@ -710,7 +710,8 @@ var NEWYEAR_HEROES = [
   { src: 'img/ny-1.jpg', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
   { src: 'img/ny-2.jpg', pos: 'center 45%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
   { src: 'img/ny-3.jpg', pos: 'center 40%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
-  { src: 'img/ny-4.jpg', pos: 'center 60%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' }
+  { src: 'img/ny-4.jpg', pos: 'center 60%', credit: 'Photo: Jakub Hałun / CC BY-SA 4.0' },
+  { src: 'img/ny-5.jpg', pos: 'center 45%', credit: '' }
 ];
 (function () {
   var d = new Date(), m = d.getMonth() + 1, dd = d.getDate();
@@ -723,7 +724,7 @@ var NEWYEAR_HEROES = [
     hero.style.backgroundImage = 'url(' + ny.src + ')';
     if (ny.pos) hero.style.backgroundPosition = ny.pos;
     hero.querySelector('.hero-cap b').textContent = 'Happy New Year 2027, Summit! 🌅';
-    var cr = document.createElement('small'); cr.className = 'hero-credit'; cr.textContent = ny.credit; hero.appendChild(cr);
+    if (ny.credit) { var cr = document.createElement('small'); cr.className = 'hero-credit'; cr.textContent = ny.credit; hero.appendChild(cr); }
     return;
   }
   if (!xmas) { hero.style.backgroundImage = 'url(img/hero-' + (1 + Math.floor(Math.random() * 2)) + '.jpg)'; return; }
