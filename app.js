@@ -170,7 +170,8 @@ var MOUNTAINS = {
   '가야산': [35.8230, 128.1170], '팔공산': [36.0170, 128.6950], '민주지산': [36.0490, 127.8550], '대둔산': [36.1220, 127.3210],
   '마니산': [37.6160, 126.4300], '감악산': [37.9420, 126.9690], '용문산': [37.5480, 127.4740], '유명산': [37.5910, 127.4930],
   '축령산': [37.7480, 127.3330], '광교산': [37.3400, 127.0220], '수리산': [37.3550, 126.9190], '검단산': [37.5070, 127.2180],
-  '예봉산': [37.5600, 127.2360], '사패산': [37.7260, 127.0090], '함백산': [37.1590, 128.9170], '발왕산': [37.6420, 128.6800]
+  '예봉산': [37.5600, 127.2360], '사패산': [37.7260, 127.0090], '함백산': [37.1590, 128.9170], '발왕산': [37.6420, 128.6800],
+  '영남알프스': [35.6205, 129.0032], '가지산': [35.6205, 129.0032], '신불산': [35.5440, 129.0450], '팔영산': [34.6161, 127.4357], '남한산성': [37.4780, 127.1830]
 };
 var Weather = {
   // 가장 최근 수요일 (오늘이 수요일이면 오늘)
@@ -197,7 +198,7 @@ var Weather = {
   get: function (t) {
     var wed = Weather.wed(), key = 'summit-wx:' + wed + ':' + t.mountain + ':' + t.date, c = localStorage.getItem(key);
     if (c) return Promise.resolve(c === 'x' ? null : JSON.parse(c));
-    return Weather.place(t.mountain).then(function (ll) {
+    return Weather.place(t.mountain).then(function (ll) { return ll || (t.course ? Weather.place(t.course) : null); }).then(function (ll) {
       if (!ll) return null;
       var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + ll[0] + '&longitude=' + ll[1] +
         '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max' +
