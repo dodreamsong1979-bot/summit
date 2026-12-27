@@ -187,3 +187,5 @@ table.dt tr.tot td{font-weight:800;background:#f7f7f7}
 .rc-msg{font-size:17px;font-weight:800;line-height:1.4;margin:6px 0 4px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.6);animation:up .8s ease-out}
 @keyframes up{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
 .hero.rc .hero-cap{padding-top:50px}
+.board-r small.wx{color:#ffe7a8;font-size:12.5px;margin-top:2px}
+.wx-note{font-size:11px;color:#9fb0cf;margin-top:8px}

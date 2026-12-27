@@ -157,6 +157,67 @@ function apply(d) {
 function byDate(a, b) { return String(a.date).localeCompare(String(b.date)); }
 function renderAll() { renderHome(); renderNoticeList(); fillSelects(); renderReceiptItems(); if (S.page === 'report') renderReport(); if (S.page === 'settings') renderSettings(); }
 
+/* ---------------- 산행 날씨 (Open-Meteo, 무료·키 없음) ---------------- */
+// 이번 주(월~일)와 다음 주 산행만, 매주 수요일에 한 번 받은 예보를 이 기기에 저장해 두고 그 주 내내 보여 줘요
+var MOUNTAINS = {
+  '선자령': [37.6880, 128.7470], '북한산': [37.6587, 126.9779], '도봉산': [37.6990, 127.0153], '관악산': [37.4446, 126.9637],
+  '인왕산': [37.5838, 126.9580], '청계산': [37.4241, 127.0565], '수락산': [37.6987, 127.0817], '불암산': [37.6577, 127.0974],
+  '아차산': [37.5703, 127.1050], '소요산': [37.9446, 127.0800], '명성산': [38.1130, 127.3150], '운악산': [37.8786, 127.3320],
+  '설악산': [38.1197, 128.4655], '대청봉': [38.1197, 128.4655], '오대산': [37.7948, 128.5434], '태백산': [37.0960, 128.9150],
+  '계방산': [37.7286, 128.4650], '소백산': [36.9570, 128.4850], '치악산': [37.3650, 128.0560], '덕유산': [35.8600, 127.7460],
+  '지리산': [35.3370, 127.7310], '천왕봉': [35.3370, 127.7310], '한라산': [33.3617, 126.5292], '속리산': [36.5430, 127.8710],
+  '월악산': [36.8890, 128.1060], '계룡산': [36.3450, 127.2050], '내장산': [35.4870, 126.8920], '무등산': [35.1340, 126.9890],
+  '가야산': [35.8230, 128.1170], '팔공산': [36.0170, 128.6950], '민주지산': [36.0490, 127.8550], '대둔산': [36.1220, 127.3210],
+  '마니산': [37.6160, 126.4300], '감악산': [37.9420, 126.9690], '용문산': [37.5480, 127.4740], '유명산': [37.5910, 127.4930],
+  '축령산': [37.7480, 127.3330], '광교산': [37.3400, 127.0220], '수리산': [37.3550, 126.9190], '검단산': [37.5070, 127.2180],
+  '예봉산': [37.5600, 127.2360], '사패산': [37.7260, 127.0090], '함백산': [37.1590, 128.9170], '발왕산': [37.6420, 128.6800]
+};
+var Weather = {
+  // 가장 최근 수요일 (오늘이 수요일이면 오늘)
+  wed: function () { var d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 4) % 7)); return ymd(d); },
+  // 다음 주 일요일까지 (오늘부터)
+  inRange: function (date) {
+    var d = new Date(); d.setHours(0, 0, 0, 0); var dow = (d.getDay() + 6) % 7; // 월=0
+    var end = new Date(d); end.setDate(d.getDate() - dow + 13);
+    var t = new Date(date + 'T00:00:00'); return t >= d && t <= end;
+  },
+  place: function (name) {
+    name = String(name || '').trim();
+    var k = Object.keys(MOUNTAINS).find(function (m) { return name.indexOf(m) >= 0; });
+    if (k) return Promise.resolve(MOUNTAINS[k]);
+    var key = 'summit-geo:' + name, c = localStorage.getItem(key);
+    if (c) return Promise.resolve(c === 'x' ? null : JSON.parse(c));
+    var q = name.split(/[\s(·,]/)[0];
+    return fetch('https://geocoding-api.open-meteo.com/v1/search?count=5&language=ko&countryCode=KR&name=' + encodeURIComponent(q))
+      .then(function (r) { return r.json(); }).then(function (j) {
+        var g = (j.results || [])[0]; var v = g ? [g.latitude, g.longitude] : null;
+        localStorage.setItem(key, v ? JSON.stringify(v) : 'x'); return v;
+      }).catch(function () { return null; });
+  },
+  get: function (t) {
+    var wed = Weather.wed(), key = 'summit-wx:' + wed + ':' + t.mountain + ':' + t.date, c = localStorage.getItem(key);
+    if (c) return Promise.resolve(c === 'x' ? null : JSON.parse(c));
+    return Weather.place(t.mountain).then(function (ll) {
+      if (!ll) return null;
+      var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + ll[0] + '&longitude=' + ll[1] +
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max' +
+        '&wind_speed_unit=ms&timezone=Asia%2FSeoul&forecast_days=16';
+      return fetch(url).then(function (r) { return r.json(); }).then(function (j) {
+        var dd = j.daily || {}, i = (dd.time || []).indexOf(t.date);
+        if (i < 0) return null; // 예보가 아직 없는 날짜
+        var code = dd.weather_code[i];
+        var w = { icon: Weather.icon(code), tmax: Math.round(dd.temperature_2m_max[i]), tmin: Math.round(dd.temperature_2m_min[i]),
+          pop: dd.precipitation_probability_max[i] == null ? 0 : dd.precipitation_probability_max[i],
+          rain: Math.round((dd.precipitation_sum[i] || 0) * 10) / 10, wind: Math.round(dd.wind_speed_10m_max[i] || 0) };
+        Weather.clean(); localStorage.setItem(key, JSON.stringify(w)); return w;
+      });
+    }).catch(function () { return null; });
+  },
+  icon: function (c) { return c === 0 ? '☀️' : c <= 2 ? '🌤' : c === 3 ? '☁️' : c <= 48 ? '🌫' : (c >= 71 && c <= 77) || c === 85 || c === 86 ? '❄️' : c >= 95 ? '⛈' : c >= 51 ? '🌧' : '🌤'; },
+  // 지난주 예보는 지워요
+  clean: function () { var wed = Weather.wed(); Object.keys(localStorage).forEach(function (k) { if (k.indexOf('summit-wx:') === 0 && k.indexOf('summit-wx:' + wed) !== 0) localStorage.removeItem(k); }); }
+};
+
 /* ---------------- 홈 ---------------- */
 function renderHome() {
   var trips = S.data.trips, recs = S.data.receipts;
@@ -178,12 +239,20 @@ function renderHome() {
       var dd = daysUntil(n.date);
       return '<div class="board-r"><span class="dd' + (dd <= 3 ? ' soon' : '') + '">' + (dd === 0 ? 'D-DAY' : 'D-' + dd) + '</span>' +
         '<span class="bt"><span><b>' + esc(n.leader || '대표 미정') + '</b> 님 대표 · <b>' + esc(n.mountain) + '</b> 산행 예정</span>' +
-        '<small>' + esc(fmtD(n.date)) + ' ' + esc(n.meetTime || '') + ' · ' + esc(n.meetPlace || '집결지 미정') + '</small></span></div>';
-    }).join('') + '</div>';
+        '<small>' + esc(fmtD(n.date)) + ' ' + esc(n.meetTime || '') + ' · ' + esc(n.meetPlace || '집결지 미정') + '</small>' +
+        (Weather.inRange(n.date) ? '<small class="wx" data-wx="' + esc(n.id) + '">🌤 날씨 불러오는 중…</small>' : '') + '</span></div>';
+    }).join('') + (up.some(function (n) { return Weather.inRange(n.date); }) ? '<div class="wx-note">날씨: 이번 주·다음 주 산행만 · 수요일마다 새 예보로 바뀌어요 · Open-Meteo</div>' : '') + '</div>';
   } else {
     al = '<div class="alert">📢 아직 다음 산행 공지가 없어요. 산행 <b>3일 전</b>까지 <a href="#" data-go="notice">공지</a>를 올려 주세요.</div>';
   }
   $('noticeAlert').innerHTML = al;
+  up.filter(function (n) { return Weather.inRange(n.date); }).forEach(function (n) {
+    Weather.get(n).then(function (w) {
+      var el = document.querySelector('[data-wx="' + n.id + '"]'); if (!el) return;
+      if (!w) { el.remove(); return; }
+      el.textContent = w.icon + ' ' + w.tmin + '~' + w.tmax + '°C · ☔ ' + w.pop + '%' + (w.rain > 0 ? ' ' + w.rain + 'mm' : '') + ' · 💨 ' + w.wind + 'm/s';
+    });
+  });
 
   var box = $('tripList');
   if (!trips.length) { box.innerHTML = '<div class="card empty">이번 달 산행이 아직 없어요.<br>공지 탭에서 산행을 먼저 등록해 주세요.</div>'; return; }
