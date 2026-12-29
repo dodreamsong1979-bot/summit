@@ -271,6 +271,7 @@ function renderHome() {
       }).join('') + '</div>' : '') +
       ((t.photos || []).length ? '<div class="thumbs">' + t.photos.map(function (p) { return '<div class="thumb-ph" data-img="' + esc(p) + '"></div>'; }).join('') + '</div>' : '') +
       '<div class="trip-actions"><button data-act="addRec">📸 영수증 넣기</button><button data-act="finish">✅ 산행 마무리</button><button data-act="editNotice">✏️ 공지 수정</button>' +
+      (t.status === '완료' ? '<button data-act="undone">↩️ 완료 취소</button>' : '') +
       (t.youtube ? '<button data-act="yt">▶ 영상 보기</button>' : '') + '</div></div>';
   }).join('');
   hydrateThumbs(box);
@@ -298,6 +299,13 @@ $('tripList').addEventListener('click', function (e) {
   else if (act === 'finish') openTrip(t);
   else if (act === 'editNotice') { go('notice'); fillNotice(t); }
   else if (act === 'yt') window.open(t.youtube, '_blank', 'noopener');
+  else if (act === 'undone') {
+    // 완료된 산행을 다시 '진행 전'(공지)으로 돌려요. 사진·참가자·영수증은 그대로 남아요
+    if (!confirm(fmtD(t.date) + ' ' + t.mountain + ' 산행을 완료 전으로 돌릴까요?\n사진·참가자·영수증은 그대로 남아요.')) return;
+    busy(true, '바꾸는 중…');
+    API.call('saveTrip', { trip: { id: t.id, status: '공지' }, newPhotos: [], newPhotosB64: [], month: t.date.slice(0, 7) })
+      .then(function (d) { apply(d); toast('완료를 취소했어요'); }).catch(function (e) { toast('바꾸기 실패: ' + e.message); }).then(function () { busy(false); });
+  }
 });
 document.addEventListener('click', function (e) { var g = e.target.closest('[data-go]'); if (g) { e.preventDefault(); go(g.getAttribute('data-go')); } });
 
