@@ -123,6 +123,8 @@ var Demo = (function () {
           d.receipts = d.receipts.filter(function (x) { return x.id !== p.id; });
         } else if (api === 'saveSettings') {
           if (p.settings) d.settings = p.settings; if (p.members) d.members = p.members;
+        } else if (api === 'mailMonth') {
+          return Promise.reject(new Error('체험 모드에서는 메일을 보낼 수 없어요'));
         } else if (api === 'ocr') {
           return Promise.reject(new Error('체험 모드에서는 글자 읽기가 안 돼요. 직접 입력해 주세요.'));
         }
@@ -686,7 +688,7 @@ $('rd-save').addEventListener('click', function () {
 function adminCall(api, p) {
   return API.call(api, Object.assign({}, p)).catch(function (e) {
     if (!/비밀번호/.test(e.message)) throw e;
-    var k = prompt('총무 비밀번호를 넣어 주세요 (지우기·설정 저장에만 필요해요)');
+    var k = prompt('총무 비밀번호를 넣어 주세요 (지우기·설정 저장·결재 메일에 필요해요)');
     if (!k) throw new Error('비밀번호를 넣지 않았어요');
     localStorage.setItem('summit-key', k.trim());
     return API.call(api, Object.assign({}, p));
@@ -770,6 +772,17 @@ $('csvBtn').addEventListener('click', function () {
   var csv = '\uFEFF' + rows.map(function (r) { return r.map(function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }).join(','); }).join('\r\n');
   var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = 'Summit_지출_' + S.month + '.csv';
   document.body.appendChild(a); a.click(); a.remove();
+});
+
+$('mailBtn').addEventListener('click', function () {
+  var p = S.month.split('-'), nr = S.data.receipts.filter(function (r) { return r.photoId; }).length, np = S.data.trips.reduce(function (a, t) { return a + (t.photos || []).length; }, 0);
+  var withR = $('optReceipts').checked, withP = $('optPhotos').checked;
+  var what = [withR ? '영수증 사진 ' + nr + '장' : '', withP ? '산행 사진 ' + np + '장' : ''].filter(String).join(', ') || '사진 없이 지출 내역만';
+  if (!confirm(p[0] + '년 ' + (+p[1]) + '월 결재 자료를 메일로 보낼까요?\n' + what + ' + 지출 내역(CSV)')) return;
+  busy(true, '메일 보내는 중… (사진이 많으면 1분쯤 걸려요)');
+  adminCall('mailMonth', { month: S.month, receipts: withR, photos: withP }).then(function (d) {
+    toast('메일을 보냈어요' + (d.sent > 1 ? ' (' + d.sent + '통으로 나눠서)' : '') + (d.missing ? ' · 찾을 수 없는 사진 ' + d.missing + '장 제외' : ''));
+  }).catch(function (e) { toast('메일 보내기 실패: ' + e.message); }).then(function () { busy(false); });
 });
 
 /* ---------------- 설정 ---------------- */

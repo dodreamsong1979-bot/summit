@@ -71,6 +71,7 @@ function doPost(e) {
     if (MEMBER_DELETE_APIS.indexOf(b.api) >= 0) { if (String(b.key || '') !== MEMBER_PIN) auth_(b.key); }
     else if (ADMIN_APIS.indexOf(b.api) >= 0) auth_(b.key);
     if (b.api === 'ocr') return json_(readPhoto_(b));
+    if (b.api === 'mailMonth') return json_(mailMonth_(b.month, b.to, b));
     var lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
@@ -87,7 +88,7 @@ function doPost(e) {
   } catch (err) { return json_({ error: String(err.message || err) }); }
 }
 
-var ADMIN_APIS = ['saveSettings'];
+var ADMIN_APIS = ['saveSettings', 'mailMonth'];
 // 산행 일정 취소·영수증 삭제는 모든 회원 공통 비밀번호(1234)로도 할 수 있어요 (총무 비밀번호도 돼요)
 var MEMBER_PIN = '1234';
 var MEMBER_DELETE_APIS = ['deleteTrip', 'deleteReceipt'];
@@ -374,3 +375,64 @@ function readByOCR_(body) {
     UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + id, { method: 'delete', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
   }
 }
+
+
+/* ---------- 결재용 메일: 그 달 영수증·산행 사진을 첨부해서 보내기 (총무 비밀번호 필요) ---------- */
+// 지메일 한 통 첨부 한도는 25MB라서, 18MB가 넘으면 여러 통으로 나눠 보내요.
+var MAIL_PART_BYTES = 18 * 1024 * 1024;
+// 결재 메일 받는 주소 (서버에만 두고 앱 화면·공개 코드에는 보이지 않아요)
+var MAIL_TO = '';
+function mailMonth_(month, to, opt) {
+  if (!/^\d{4}-\d{2}$/.test(String(month))) throw new Error('보낼 달을 확인해 주세요');
+  var list = String(to || MAIL_TO).split(/[,;\s]+/).filter(String);
+  if (!list.length) throw new Error('Apps Script 코드의 MAIL_TO 에 받는 주소를 넣어 주세요');
+  if (list.length > 5 || list.some(function (a) { return !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a); })) throw new Error('받는 메일 주소를 확인해 주세요');
+  opt = opt || {};
+  var d = getData_(month), s = d.settings, club = s.club || '정상회담';
+  var trips = d.trips.slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+  var tmap = {}; trips.forEach(function (t) { tmap[t.id] = t; });
+  var recs = d.receipts.slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+  var clean = function (x) { return String(x || '').replace(/[\\\/:*?"<>|\s]+/g, '_').slice(0, 40); };
+  var md = function (x) { return String(x).slice(5).replace('-', ''); };
+  var files = [];
+  if (opt.receipts !== false) recs.forEach(function (r, i) {
+    if (r.photoId) files.push({ id: r.photoId, name: '영수증' + ('0' + (i + 1)).slice(-2) + '_' + md(r.date) + '_' + clean(r.vendor || r.category) + '_' + r.amount + '원.jpg' });
+  });
+  if (opt.photos !== false) trips.forEach(function (t) {
+    (t.photos || []).forEach(function (id, j) { files.push({ id: id, name: '산행사진_' + md(t.date) + '_' + clean(t.mountain) + '_' + (j + 1) + '.jpg' }); });
+  });
+  var total = recs.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
+  var won = function (n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); };
+  var e = function (x) { return String(x == null ? '' : x).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var p = month.split('-'), title = club + ' ' + p[0] + '년 ' + (+p[1]) + '월 산행 활동비 정산';
+  var html = '<h2>' + e(title) + '</h2><p>지출 합계 <b>' + won(total) + '원</b> · 산행 ' + trips.length + '회 · 영수증 ' + recs.length + '건</p>' +
+    '<table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-size:13px"><tr><th>날짜</th><th>산</th><th>대표자</th><th>인원</th><th>지출액</th></tr>' +
+    trips.map(function (t) { var sub = recs.filter(function (r) { return r.tripId === t.id; }).reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
+      return '<tr><td>' + e(t.date) + '</td><td>' + (t.kind ? '[' + e(t.kind) + '] ' : '') + e(t.mountain) + '</td><td>' + e(t.leader) + '</td><td>' + e(t.headcount) + '</td><td align="right">' + won(sub) + '</td></tr>'; }).join('') + '</table>' +
+    '<h3>지출 상세</h3><table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-size:13px"><tr><th>No</th><th>사용일</th><th>산행</th><th>항목</th><th>사용처</th><th>결제자</th><th>금액</th></tr>' +
+    recs.map(function (r, i) { return '<tr><td>' + (i + 1) + '</td><td>' + e(r.date) + '</td><td>' + e((tmap[r.tripId] || {}).mountain) + '</td><td>' + e(r.category) + '</td><td>' + e(r.vendor) + '</td><td>' + e(r.payer) + '</td><td align="right">' + won(r.amount) + '</td></tr>'; }).join('') +
+    '<tr><td colspan="6" align="center"><b>합계</b></td><td align="right"><b>' + won(total) + '</b></td></tr></table>' +
+    '<p style="color:#666;font-size:12px">Summit 앱에서 보낸 메일이에요. 첨부: 영수증·산행 사진 ' + files.length + '장, 지출 내역(CSV)</p>';
+  // 지출 내역 CSV (엑셀에서 열려요)
+  var rows = [['사용일', '산행일', '산', '대표자', '항목', '사용처', '내용', '사용구분', '인원', '결제수단', '결제자', '금액']];
+  recs.forEach(function (r) { var t = tmap[r.tripId] || {}; rows.push([r.date, t.date, t.mountain, t.leader, r.category, r.vendor, r.desc, r.usage, r.people, r.payment, r.payer, r.amount]); });
+  var csv = '\uFEFF' + rows.map(function (r) { return r.map(function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }).join(','); }).join('\r\n');
+  var csvBlob = Utilities.newBlob(csv, 'text/csv', 'Summit_지출_' + month + '.csv');
+  // 사진을 용량에 맞춰 여러 통으로 나누기
+  var parts = [[csvBlob]], size = csvBlob.getBytes().length, missing = 0;
+  files.forEach(function (f) {
+    var b; try { b = DriveApp.getFileById(f.id).getBlob().setName(f.name); } catch (x) { missing++; return; }
+    var n = b.getBytes().length;
+    if (size + n > MAIL_PART_BYTES && parts[parts.length - 1].length) { parts.push([]); size = 0; }
+    parts[parts.length - 1].push(b); size += n;
+  });
+  if (opt.dryRun) return { ok: true, dryRun: true, to: list, parts: parts.map(function (x) { return x.map(function (b) { return b.getName(); }); }), missing: missing, quota: MailApp.getRemainingDailyQuota() };
+  if (MailApp.getRemainingDailyQuota() < list.length * parts.length) throw new Error('오늘 보낼 수 있는 메일 수를 넘었어요. 내일 다시 보내 주세요');
+  parts.forEach(function (att, i) {
+    var sub = title + (parts.length > 1 ? ' (' + (i + 1) + '/' + parts.length + ')' : '');
+    MailApp.sendEmail({ to: list.join(','), subject: sub, htmlBody: i === 0 ? html : '<p>' + e(title) + ' 첨부 사진 이어서 보내요 (' + (i + 1) + '/' + parts.length + ')</p>', attachments: att, name: 'Summit 앱' });
+  });
+  return { ok: true, sent: parts.length, files: files.length - missing, missing: missing };
+}
+// 재배포 뒤 편집기에서 한 번 실행해 메일 보내기 권한을 허락해 주세요 (메일은 보내지 않아요)
+function allowMail() { Logger.log('오늘 남은 메일 수: ' + MailApp.getRemainingDailyQuota()); }
