@@ -17,13 +17,13 @@ var TZ = 'Asia/Seoul';
 var MAX_PHOTOS = 3;
 
 var TABS = {
-  trips:    ['id', '상태', '날짜', '산', '코스', '집결시간', '집결장소', '대표자', '준비물', '회비', '신청마감', '메모', '참가인원', '참가자', '사진ID', '유튜브', '수정시각'],
+  trips:    ['id', '상태', '날짜', '산', '코스', '집결시간', '집결장소', '대표자', '준비물', '회비', '신청마감', '메모', '참가인원', '참가자', '사진ID', '유튜브', '수정시각', '구분'],
   receipts: ['id', '산행id', '사용일', '항목', '사용처', '내용', '금액', '결제수단', '결제자', '사진ID', '등록시각', '사용구분', '인원'],
   members:  ['이름', '영상동의'],
   settings: ['키', '값']
 };
 var TAB_NAMES = { trips: '산행', receipts: '영수증', members: '회원', settings: '설정' };
-var TRIP_KEYS = ['id', 'status', 'date', 'mountain', 'course', 'meetTime', 'meetPlace', 'leader', 'prep', 'fee', 'deadline', 'memo', 'headcount', 'members', 'photos', 'youtube', 'updated'];
+var TRIP_KEYS = ['id', 'status', 'date', 'mountain', 'course', 'meetTime', 'meetPlace', 'leader', 'prep', 'fee', 'deadline', 'memo', 'headcount', 'members', 'photos', 'youtube', 'updated', 'kind'];
 var REC_KEYS = ['id', 'tripId', 'date', 'category', 'vendor', 'desc', 'amount', 'payment', 'payer', 'photoId', 'created', 'usage', 'people'];
 
 /* ---------- 처음 설정 ---------- */
@@ -74,7 +74,7 @@ function doPost(e) {
     var lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
-      if (b.api === 'saveTrip') saveTrip_(b.trip, b.newPhotosB64 || []);
+      if (b.api === 'saveTrip') saveTrip_(b.trip, b.newPhotosB64 || [], b.key);
       else if (b.api === 'deleteTrip') deleteTrip_(b.id);
       else if (b.api === 'saveReceipts') saveReceipts_(b.tripId, b.items || []);
       else if (b.api === 'updateReceipt') updateReceipt_(b.receipt);
@@ -127,7 +127,7 @@ function tripFromRow_(r) {
   t.date = str_(t.date); t.deadline = str_(t.deadline); t.meetTime = time_(t.meetTime);
   t.photos = String(t.photos || '').split(',').filter(String);
   t.headcount = t.headcount === '' ? '' : String(t.headcount);
-  ['id', 'status', 'mountain', 'course', 'meetPlace', 'leader', 'prep', 'fee', 'memo', 'members', 'youtube'].forEach(function (k) { t[k] = String(t[k] == null ? '' : t[k]); });
+  ['id', 'status', 'mountain', 'course', 'meetPlace', 'leader', 'prep', 'fee', 'memo', 'members', 'youtube', 'kind'].forEach(function (k) { t[k] = String(t[k] == null ? '' : t[k]); });
   delete t.updated;
   return t;
 }
@@ -156,10 +156,18 @@ function getData_(month) {
 }
 
 /* ---------- 산행 ---------- */
-function saveTrip_(t, newPhotos) {
+function saveTrip_(t, newPhotos, key) {
   if (!t) throw new Error('산행 정보가 없어요');
   var sh = tab_('trips'), row = t.id ? findRow_('trips', t.id) : -1;
-  var cur = row > 0 ? tripFromRow_(sh.getRange(row, 1, 1, TRIP_KEYS.length).getValues()[0]) : { id: Utilities.getUuid().slice(0, 12), status: '공지', photos: [] };
+  var cur = row > 0 ? tripFromRow_(sh.getRange(row, 1, 1, TRIP_KEYS.length).getValues()[0]) : { id: Utilities.getUuid().slice(0, 12), status: '공지', photos: [], kind: '번개' };
+  // 정기산행 지정·해제는 총무 비밀번호를 아는 사람만 (번개산행은 누구나)
+  if (t.kind !== undefined) {
+    var kind = t.kind === '정기' ? '정기' : '번개';
+    if (kind !== (cur.kind || '번개') && (kind === '정기' || cur.kind === '정기')) {
+      try { auth_(key); } catch (e) { throw new Error('정기산행 비밀번호가 맞지 않아요'); }
+    }
+    cur.kind = kind;
+  }
   ['status', 'date', 'mountain', 'course', 'meetTime', 'meetPlace', 'leader', 'prep', 'fee', 'deadline', 'memo', 'headcount', 'members', 'youtube'].forEach(function (k) {
     if (t[k] !== undefined) cur[k] = clip_(t[k], k === 'members' ? 1000 : 300);
   });

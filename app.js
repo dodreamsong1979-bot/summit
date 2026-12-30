@@ -240,7 +240,7 @@ function renderHome() {
     al = '<div class="board"><div class="board-t">📢 다가오는 산행</div>' + up.map(function (n) {
       var dd = daysUntil(n.date);
       return '<div class="board-r" data-trip="' + esc(n.id) + '"><span class="dd' + (dd <= 3 ? ' soon' : '') + '">' + (dd === 0 ? 'D-DAY' : 'D-' + dd) + '</span>' +
-        '<span class="bt"><span><b>' + esc(n.leader || '대표 미정') + '</b> 님 대표 · <b>' + esc(n.mountain) + '</b> 산행 예정</span>' +
+        '<span class="bt"><span>' + kindTag(n) + '<b>' + esc(n.leader || '대표 미정') + '</b> 님 대표 · <b>' + esc(n.mountain) + '</b> 산행 예정</span>' +
         '<small>' + esc(fmtD(n.date)) + ' ' + esc(n.meetTime || '') + ' · ' + esc(n.meetPlace || '집결지 미정') + '</small>' +
         (Weather.inRange(n.date) ? '<small class="wx" data-wx="' + esc(n.id) + '">🌤 날씨 불러오는 중…</small>' : '') + '</span>' +
         '<button class="bcancel" data-cancel="' + esc(n.id) + '" title="일정 취소">취소</button></div>';
@@ -268,7 +268,7 @@ function renderHome() {
     var dd = daysUntil(t.date);
     var badge = t.status === '완료' ? '<span class="badge done">완료</span>' : (dd >= 0 ? '<span class="badge dday">' + (dd === 0 ? 'D-DAY' : 'D-' + dd) + '</span>' : '<span class="badge notice">마무리 필요</span>');
     return '<div class="card" data-trip="' + esc(t.id) + '">' +
-      '<div class="trip-head"><div><h3>' + esc(fmtD(t.date)) + ' ' + esc(t.mountain) + ' ' + badge + '</h3>' +
+      '<div class="trip-head"><div><h3>' + esc(fmtD(t.date)) + ' ' + esc(t.mountain) + ' ' + kindTag(t) + badge + '</h3>' +
       '<div class="trip-meta">대표자 ' + esc(t.leader || '-') + ' · ' + (t.headcount ? esc(t.headcount) + '명' : '인원 미정') + (t.course ? '<br>' + esc(t.course) : '') + '</div></div>' +
       '<div class="amt">' + won(sub) + '원</div></div>' +
       (rs.length ? '<div class="rlist">' + rs.map(function (r) {
@@ -334,14 +334,18 @@ function fillNotice(t) {
   $('n-time').value = t ? t.meetTime || '09:00' : '09:00'; $('n-place').value = t ? t.meetPlace || '' : '';
   setName('n-leader', t ? t.leader : ''); $('n-prep').value = t ? t.prep || '' : ''; $('n-fee').value = t ? t.fee || '' : '';
   $('n-deadline').value = t ? t.deadline || '' : ''; $('n-memo').value = t ? t.memo || '' : '';
+  $('n-regular').checked = !!(t && t.kind === '정기');
   $('n-save').textContent = t ? '공지 수정 저장' : '공지 저장하기';
   $('n-cancel').classList.toggle('hidden', !t);
   if (t) showPreview(t); else $('n-preview-card').classList.add('hidden');
   window.scrollTo(0, 0);
 }
+// 정기/번개 표기 (예전 기록은 구분이 비어 있어 표시하지 않아요)
+function kindTag(t) { return t.kind === '정기' ? '<span class="kind reg">정기</span>' : t.kind === '번개' ? '<span class="kind bolt">⚡번개</span>' : ''; }
 function noticeText(t) {
   var s = settings();
   var L = ['⛰️ [' + (s.club || '정상회담') + '] 산행 공지', '',
+    (t.kind ? '🏷️ 구분: ' + t.kind + '산행' : null),
     '📅 일시: ' + fmtD(t.date) + ' ' + (t.meetTime || ''),
     '📍 집결: ' + (t.meetPlace || '-'),
     '🏔️ 산/코스: ' + t.mountain + (t.course ? ' (' + t.course + ')' : ''),
@@ -350,6 +354,7 @@ function noticeText(t) {
   if (t.fee) L.push('💰 회비: ' + t.fee);
   if (t.deadline) L.push('⏰ 신청 마감: ' + fmtD(t.deadline) + '까지 댓글로 참가 표시 부탁드려요');
   if (t.memo) L.push('📝 ' + t.memo);
+  L = L.filter(function (x) { return x !== null; });
   L.push('', 'Meet at the Summit! 🙌', '▶ 지난 산행 영상: youtube.com/@summitmeeting');
   return L.join('\n');
 }
@@ -357,22 +362,36 @@ function showPreview(t) { $('n-preview').textContent = noticeText(t); $('n-previ
 $('n-save').addEventListener('click', function () {
   var t = { id: $('n-id').value || '', date: $('n-date').value, mountain: $('n-mountain').value.trim(), course: $('n-course').value.trim(),
     meetTime: $('n-time').value, meetPlace: $('n-place').value.trim(), leader: getName('n-leader'), prep: $('n-prep').value.trim(),
-    fee: $('n-fee').value.trim(), deadline: $('n-deadline').value, memo: $('n-memo').value.trim() };
+    fee: $('n-fee').value.trim(), deadline: $('n-deadline').value, memo: $('n-memo').value.trim(),
+    kind: $('n-regular').checked ? '정기' : '번개' };
   if (!t.date) return toast('산행 날짜를 넣어 주세요');
   if (!t.mountain) return toast('산 이름을 넣어 주세요');
   if (!t.leader) return toast('대표자를 골라 주세요');
   var old = S.data.trips.find(function (x) { return x.id === t.id; });
   if (!old) t.status = '공지';
+  // 정기산행으로 바꾸거나 정기산행을 풀 때만 총무 비밀번호(두 분만 알아요)를 물어요
+  var extra = {};
+  if (t.kind !== ((old && old.kind) || '번개') && (t.kind === '정기' || (old && old.kind === '정기'))) {
+    var k = Server.key() || prompt('정기산행은 정기산행 비밀번호를 아는 분만 체크할 수 있어요.\n비밀번호를 넣어 주세요');
+    if (!k) return toast('비밀번호가 없으면 번개산행으로만 저장할 수 있어요');
+    extra.key = k.trim();
+  }
   busy(true, '공지 저장 중…');
   var month = t.date.slice(0, 7);
-  API.call('saveTrip', { trip: t, month: month }).then(function (d) {
+  API.call('saveTrip', Object.assign({ trip: t, month: month }, extra)).then(function (d) {
     if (month !== S.month) { S.month = month; return load().then(function () { return d; }); }
     apply(d); return d;
   }).then(function () {
     var saved = S.data.trips.find(function (x) { return x.date === t.date && x.mountain === t.mountain; }) || t;
-    fillNotice(null); showPreview(saved); toast('공지를 저장했어요. 아래 문구를 단톡방에 올려 주세요');
+    if (extra.key && !Server.key()) localStorage.setItem('summit-key', extra.key);
+    fillNotice(null); showPreview(saved);
+    if (t.kind === '정기' && saved.kind !== '정기') toast('저장했지만 정기 표시는 서버 코드를 새로 배포한 뒤부터 돼요');
+    else toast('공지를 저장했어요. 아래 문구를 단톡방에 올려 주세요');
     $('n-preview-card').scrollIntoView({ behavior: 'smooth' });
-  }).catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
+  }).catch(function (e) {
+    if (/정기산행 비밀번호/.test(e.message) && Server.key() === extra.key) localStorage.removeItem('summit-key');
+    toast('저장 실패: ' + e.message);
+  }).then(function () { busy(false); });
 });
 $('n-cancel').addEventListener('click', function () { fillNotice(null); });
 $('n-copy').addEventListener('click', function () {
@@ -388,7 +407,7 @@ $('n-share').addEventListener('click', function () {
 function renderNoticeList() {
   var ts = S.data.trips;
   $('n-list').innerHTML = ts.length ? ts.map(function (t) {
-    return '<div class="nrow" data-id="' + esc(t.id) + '"><span>' + esc(fmtD(t.date)) + ' ' + esc(t.mountain) + ' <span class="mut">· ' + esc(t.leader || '') + '</span></span>' +
+    return '<div class="nrow" data-id="' + esc(t.id) + '"><span>' + esc(fmtD(t.date)) + ' ' + esc(t.mountain) + ' ' + kindTag(t) + '<span class="mut">· ' + esc(t.leader || '') + '</span></span>' +
       (t.status === '완료' ? '<span class="badge done">완료</span>' : '<span class="badge notice">공지</span>') + '</div>';
   }).join('') : '<div class="empty">이번 달 공지가 없어요</div>';
 }
@@ -721,7 +740,7 @@ function renderReport() {
     '<table class="approval"><tr><th class="side" rowspan="2">결재</th>' + appr.map(function (a) { return '<th>' + esc(a) + '</th>'; }).join('') + '</tr><tr>' + appr.map(function () { return '<td></td>'; }).join('') + '</tr></table></div>' +
     '<h2>1. 산행 내역</h2><table class="dt"><tr><th>No</th><th>날짜</th><th>산 / 코스</th><th>대표자</th><th>인원</th><th>지출액</th></tr>' +
     (trips.map(function (t, i) { var sub = recs.filter(function (r) { return r.tripId === t.id; }).reduce(function (a, r) { return a + (+r.amount || 0); }, 0);
-      return '<tr><td class="c">' + (i + 1) + '</td><td class="c">' + esc(fmtD(t.date)) + '</td><td>' + esc(t.mountain) + (t.course ? ' <small>(' + esc(t.course) + ')</small>' : '') + '</td><td class="c">' + esc(t.leader || '') + '</td><td class="c">' + esc(t.headcount || '') + '</td><td class="r">' + won(sub) + '</td></tr>'; }).join('') || '<tr><td colspan="6" class="c">산행 없음</td></tr>') +
+      return '<tr><td class="c">' + (i + 1) + '</td><td class="c">' + esc(fmtD(t.date)) + '</td><td>' + (t.kind ? '[' + esc(t.kind) + '] ' : '') + esc(t.mountain) + (t.course ? ' <small>(' + esc(t.course) + ')</small>' : '') + '</td><td class="c">' + esc(t.leader || '') + '</td><td class="c">' + esc(t.headcount || '') + '</td><td class="r">' + won(sub) + '</td></tr>'; }).join('') || '<tr><td colspan="6" class="c">산행 없음</td></tr>') +
     '</table><h2>2. 항목별 합계</h2><table class="dt"><tr>' + Object.keys(cats).map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '<th>합계</th></tr><tr>' +
     Object.keys(cats).map(function (c) { return '<td class="r">' + won(cats[c]) + '</td>'; }).join('') + '<td class="r"><b>' + won(total) + '</b></td></tr></table>' +
     '<h2>3. 지출 상세</h2><table class="dt"><tr><th>No</th><th>사용일</th><th>산행</th><th>항목</th><th>사용처</th><th>내용</th><th>인원</th><th>결제</th><th>결제자</th><th>금액</th><th>증빙</th></tr>' +

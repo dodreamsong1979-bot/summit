@@ -191,3 +191,9 @@ table.dt tr.tot td{font-weight:800;background:#f7f7f7}
 .wx-note{font-size:11px;color:#9fb0cf;margin-top:8px}
 .board-r .bt{flex:1}
 .bcancel{flex:none;border:1px solid rgba(255,255,255,.3);background:transparent;color:#c9d1e3;border-radius:8px;font-size:11px;padding:4px 8px;cursor:pointer}
+
+.kind{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:10px;margin-right:5px;vertical-align:middle;line-height:1.6}
+.kind.reg{background:#2F6B4F;color:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.35)}
+.kind.bolt{background:#F2B544;color:#1E2A44}
+.kind-check{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:14px 0 4px;font-weight:400}
+.kind-check input{width:auto;margin:0}
