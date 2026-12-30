@@ -63,7 +63,7 @@ var Server = {
     return fetch(window.API_URL + '?' + q).then(function (r) { return r.json(); }).then(chk);
   },
   post: function (body) {
-    body.key = this.key();
+    if (!body.key) body.key = this.key();
     return fetch(window.API_URL, { method: 'POST', body: JSON.stringify(body) }).then(function (r) { return r.json(); }).then(chk);
   },
   data: function (month) { return this.get({ api: 'data', month: month }); },
@@ -151,7 +151,8 @@ function load() {
 }
 function apply(d) {
   if (!d) return;
-  S.data = { settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {}), members: d.members || [], trips: (d.trips || []).slice().sort(byDate), receipts: (d.receipts || []).slice().sort(byDate), upcoming: d.upcoming || [] };
+  var live = function (t) { return t.status !== '취소'; }; // 취소된 산행은 화면·결재 문서에서 빼요
+  S.data = { settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {}), members: d.members || [], trips: (d.trips || []).filter(live).sort(byDate), receipts: (d.receipts || []).slice().sort(byDate), upcoming: (d.upcoming || []).filter(live) };
   renderAll();
 }
 function byDate(a, b) { return String(a.date).localeCompare(String(b.date)); }
@@ -238,15 +239,19 @@ function renderHome() {
   if (up.length) {
     al = '<div class="board"><div class="board-t">📢 다가오는 산행</div>' + up.map(function (n) {
       var dd = daysUntil(n.date);
-      return '<div class="board-r"><span class="dd' + (dd <= 3 ? ' soon' : '') + '">' + (dd === 0 ? 'D-DAY' : 'D-' + dd) + '</span>' +
+      return '<div class="board-r" data-trip="' + esc(n.id) + '"><span class="dd' + (dd <= 3 ? ' soon' : '') + '">' + (dd === 0 ? 'D-DAY' : 'D-' + dd) + '</span>' +
         '<span class="bt"><span><b>' + esc(n.leader || '대표 미정') + '</b> 님 대표 · <b>' + esc(n.mountain) + '</b> 산행 예정</span>' +
         '<small>' + esc(fmtD(n.date)) + ' ' + esc(n.meetTime || '') + ' · ' + esc(n.meetPlace || '집결지 미정') + '</small>' +
-        (Weather.inRange(n.date) ? '<small class="wx" data-wx="' + esc(n.id) + '">🌤 날씨 불러오는 중…</small>' : '') + '</span></div>';
+        (Weather.inRange(n.date) ? '<small class="wx" data-wx="' + esc(n.id) + '">🌤 날씨 불러오는 중…</small>' : '') + '</span>' +
+        '<button class="bcancel" data-cancel="' + esc(n.id) + '" title="일정 취소">취소</button></div>';
     }).join('') + (up.some(function (n) { return Weather.inRange(n.date); }) ? '<div class="wx-note">날씨: 이번 주·다음 주 산행만 · 수요일마다 새 예보로 바뀌어요 · Open-Meteo</div>' : '') + '</div>';
   } else {
     al = '<div class="alert">📢 아직 다음 산행 공지가 없어요. 산행 <b>3일 전</b>까지 <a href="#" data-go="notice">공지</a>를 올려 주세요.</div>';
   }
   $('noticeAlert').innerHTML = al;
+  $('noticeAlert').querySelectorAll('[data-cancel]').forEach(function (b) {
+    b.addEventListener('click', function () { var id = b.getAttribute('data-cancel'); cancelTrip(S.data.upcoming.concat(S.data.trips).find(function (t) { return t.id === id; })); });
+  });
   up.filter(function (n) { return Weather.inRange(n.date); }).forEach(function (n) {
     Weather.get(n).then(function (w) {
       var el = document.querySelector('[data-wx="' + n.id + '"]'); if (!el) return;
@@ -272,6 +277,7 @@ function renderHome() {
       ((t.photos || []).length ? '<div class="thumbs">' + t.photos.map(function (p) { return '<div class="thumb-ph" data-img="' + esc(p) + '"></div>'; }).join('') + '</div>' : '') +
       '<div class="trip-actions"><button data-act="addRec">📸 영수증 넣기</button><button data-act="finish">✅ 산행 마무리</button><button data-act="editNotice">✏️ 공지 수정</button>' +
       (t.status === '완료' ? '<button data-act="undone">↩️ 완료 취소</button>' : '') +
+      '<button data-act="cancel">🚫 일정 취소</button>' +
       (t.youtube ? '<button data-act="yt">▶ 영상 보기</button>' : '') + '</div></div>';
   }).join('');
   hydrateThumbs(box);
@@ -299,6 +305,7 @@ $('tripList').addEventListener('click', function (e) {
   else if (act === 'finish') openTrip(t);
   else if (act === 'editNotice') { go('notice'); fillNotice(t); }
   else if (act === 'yt') window.open(t.youtube, '_blank', 'noopener');
+  else if (act === 'cancel') cancelTrip(t);
   else if (act === 'undone') {
     // 완료된 산행을 다시 '진행 전'(공지)으로 돌려요. 사진·참가자·영수증은 그대로 남아요
     if (!confirm(fmtD(t.date) + ' ' + t.mountain + ' 산행을 완료 전으로 돌릴까요?\n사진·참가자·영수증은 그대로 남아요.')) return;
@@ -631,12 +638,7 @@ $('td-save').addEventListener('click', function () {
     .then(function (d) { apply(d); $('tripDialog').close(); toast('산행을 마무리했어요'); })
     .catch(function (e) { toast('저장 실패: ' + e.message); }).then(function () { busy(false); });
 });
-$('td-delete').addEventListener('click', function () {
-  var t = S.editTrip; if (!confirm(fmtD(t.date) + ' ' + t.mountain + ' 산행과 영수증 기록을 지울까요? (드라이브 사진은 휴지통으로 가요)')) return;
-  busy(true, '삭제 중…');
-  adminCall('deleteTrip', { id: t.id, month: t.date.slice(0, 7) }).then(function (d) { apply(d); $('tripDialog').close(); toast('지웠어요'); })
-    .catch(function (e) { toast('삭제 실패: ' + e.message); }).then(function () { busy(false); });
-});
+$('td-delete').addEventListener('click', function () { cancelTrip(S.editTrip); });
 
 /* ---------------- 영수증 수정 ---------------- */
 function openRec(r) {
@@ -671,11 +673,34 @@ function adminCall(api, p) {
     return API.call(api, Object.assign({}, p));
   });
 }
+// 지우기·일정 취소: 모든 회원 공통 비밀번호(1234) 또는 총무 비밀번호
+var MEMBER_PIN = '1234';
+function askPin(what) {
+  var k = prompt(what + ' 비밀번호를 넣어 주세요');
+  if (k === null) return null;
+  k = k.trim();
+  if (k !== MEMBER_PIN && k !== Server.key()) { toast('비밀번호가 맞지 않아요'); return null; }
+  return k;
+}
+function cancelTrip(t) {
+  if (!t) return;
+  if (!confirm(fmtD(t.date) + ' ' + t.mountain + ' 산행 일정을 취소할까요?\n공지와 이 산행의 영수증·사진 기록이 함께 지워져요.')) return;
+  var k = askPin('일정 취소'); if (!k) return;
+  busy(true, '취소하는 중…');
+  var month = t.date.slice(0, 7);
+  API.call('deleteTrip', { id: t.id, month: month, key: k }).catch(function (e) {
+    // 서버가 예전 버전이라 회원 비밀번호를 모르면, 일정을 '취소' 상태로 바꿔 화면에서 빼요
+    if (!/비밀번호/.test(e.message)) throw e;
+    return API.call('saveTrip', { trip: { id: t.id, status: '취소' }, newPhotos: [], newPhotosB64: [], month: month });
+  }).then(function (d) { apply(d); if ($('tripDialog').open) $('tripDialog').close(); toast('산행 일정을 취소했어요'); })
+    .catch(function (e) { toast('취소 실패: ' + e.message); }).then(function () { busy(false); });
+}
 function deleteRec(r) {
   if (!r) return;
   if (!confirm(fmtD(r.date) + ' ' + (r.vendor || r.category) + ' ' + won(r.amount) + '원 영수증을 지울까요?\n시트 기록이 지워지고, 드라이브의 영수증 사진도 휴지통으로 가요.')) return;
+  var k = askPin('영수증 삭제'); if (!k) return;
   busy(true, '삭제 중…');
-  adminCall('deleteReceipt', { id: r.id, month: r.date.slice(0, 7) }).then(function (d) { apply(d); if ($('recDialog').open) $('recDialog').close(); toast('지웠어요'); }).catch(function (e) { toast('삭제 실패: ' + e.message); }).then(function () { busy(false); });
+  adminCall('deleteReceipt', { id: r.id, month: r.date.slice(0, 7), key: k }).then(function (d) { apply(d); if ($('recDialog').open) $('recDialog').close(); toast('지웠어요'); }).catch(function (e) { toast('삭제 실패: ' + e.message); }).then(function () { busy(false); });
 }
 $('rd-delete').addEventListener('click', function () { deleteRec(S.editRec); });
 

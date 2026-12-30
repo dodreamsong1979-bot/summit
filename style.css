@@ -189,3 +189,5 @@ table.dt tr.tot td{font-weight:800;background:#f7f7f7}
 .hero.rc .hero-cap{padding-top:50px}
 .board-r small.wx{color:#ffe7a8;font-size:12.5px;margin-top:2px}
 .wx-note{font-size:11px;color:#9fb0cf;margin-top:8px}
+.board-r .bt{flex:1}
+.bcancel{flex:none;border:1px solid rgba(255,255,255,.3);background:transparent;color:#c9d1e3;border-radius:8px;font-size:11px;padding:4px 8px;cursor:pointer}

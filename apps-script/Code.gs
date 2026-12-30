@@ -68,7 +68,8 @@ function doPost(e) {
   try {
     var b = JSON.parse(e.postData.contents);
     // 올리기(공지·영수증·사진)는 비밀번호 없이, 지우기와 설정 바꾸기만 총무 비밀번호가 필요해요
-    if (ADMIN_APIS.indexOf(b.api) >= 0) auth_(b.key);
+    if (MEMBER_DELETE_APIS.indexOf(b.api) >= 0) { if (String(b.key || '') !== MEMBER_PIN) auth_(b.key); }
+    else if (ADMIN_APIS.indexOf(b.api) >= 0) auth_(b.key);
     if (b.api === 'ocr') return json_(readPhoto_(b));
     var lock = LockService.getScriptLock();
     lock.waitLock(20000);
@@ -86,7 +87,10 @@ function doPost(e) {
   } catch (err) { return json_({ error: String(err.message || err) }); }
 }
 
-var ADMIN_APIS = ['deleteTrip', 'deleteReceipt', 'saveSettings'];
+var ADMIN_APIS = ['saveSettings'];
+// 산행 일정 취소·영수증 삭제는 모든 회원 공통 비밀번호(1234)로도 할 수 있어요 (총무 비밀번호도 돼요)
+var MEMBER_PIN = '1234';
+var MEMBER_DELETE_APIS = ['deleteTrip', 'deleteReceipt'];
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function auth_(key) {
   if (APP_KEY === 'change-me') throw new Error('Apps Script 코드의 APP_KEY 를 먼저 바꿔 주세요');
