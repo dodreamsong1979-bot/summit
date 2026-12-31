@@ -17,7 +17,7 @@ var TZ = 'Asia/Seoul';
 var MAX_PHOTOS = 3;
 
 var TABS = {
-  trips:    ['id', '상태', '날짜', '산', '코스', '집결시간', '집결장소', '대표자', '준비물', '회비', '신청마감', '메모', '참가인원', '참가자', '사진ID', '유튜브', '수정시각', '구분'],
+  trips:    ['id', '상태', '날짜', '산', '코스', '집결시간', '집결장소', '산악대장', '준비물', '회비', '신청마감', '메모', '참가인원', '참가자', '사진ID', '유튜브', '수정시각', '구분'],
   receipts: ['id', '산행id', '사용일', '항목', '사용처', '내용', '금액', '결제수단', '결제자', '사진ID', '등록시각', '사용구분', '인원'],
   members:  ['이름', '영상동의'],
   settings: ['키', '값']
@@ -77,6 +77,7 @@ function doPost(e) {
     try {
       if (b.api === 'saveTrip') saveTrip_(b.trip, b.newPhotosB64 || [], b.key);
       else if (b.api === 'deleteTrip') deleteTrip_(b.id);
+      else if (b.api === 'joinTrip') joinTrip_(b.id, b.name, b.leave);
       else if (b.api === 'saveReceipts') saveReceipts_(b.tripId, b.items || []);
       else if (b.api === 'updateReceipt') updateReceipt_(b.receipt);
       else if (b.api === 'deleteReceipt') deleteReceipt_(b.id);
@@ -377,6 +378,18 @@ function readByOCR_(body) {
 }
 
 
+/* ---------- 참가 신청: 이름 넣기·빼기 (누구나) ---------- */
+function joinTrip_(id, name, leave) {
+  var row = findRow_('trips', id);
+  if (row < 0) throw new Error('산행을 찾을 수 없어요');
+  name = clip_(String(name || '').trim(), 20);
+  if (!name) throw new Error('이름을 넣어 주세요');
+  var col = TRIP_KEYS.indexOf('members') + 1, cell = tab_('trips').getRange(row, col);
+  var ns = String(cell.getValue() || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x && x !== name; });
+  if (!leave) ns.push(name);
+  cell.setValue(ns.slice(0, 60).join(', '));
+}
+
 /* ---------- 결재용 메일: 그 달 영수증·산행 사진을 첨부해서 보내기 (총무 비밀번호 필요) ---------- */
 // 지메일 한 통 첨부 한도는 25MB라서, 18MB가 넘으면 여러 통으로 나눠 보내요.
 var MAIL_PART_BYTES = 18 * 1024 * 1024;
@@ -406,7 +419,7 @@ function mailMonth_(month, to, opt) {
   var e = function (x) { return String(x == null ? '' : x).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   var p = month.split('-'), title = club + ' ' + p[0] + '년 ' + (+p[1]) + '월 산행 활동비 정산';
   var html = '<h2>' + e(title) + '</h2><p>지출 합계 <b>' + won(total) + '원</b> · 산행 ' + trips.length + '회 · 영수증 ' + recs.length + '건</p>' +
-    '<table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-size:13px"><tr><th>날짜</th><th>산</th><th>대표자</th><th>인원</th><th>지출액</th></tr>' +
+    '<table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-size:13px"><tr><th>날짜</th><th>산</th><th>산악대장</th><th>인원</th><th>지출액</th></tr>' +
     trips.map(function (t) { var sub = recs.filter(function (r) { return r.tripId === t.id; }).reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
       return '<tr><td>' + e(t.date) + '</td><td>' + (t.kind ? '[' + e(t.kind) + '] ' : '') + e(t.mountain) + '</td><td>' + e(t.leader) + '</td><td>' + e(t.headcount) + '</td><td align="right">' + won(sub) + '</td></tr>'; }).join('') + '</table>' +
     '<h3>지출 상세</h3><table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-size:13px"><tr><th>No</th><th>사용일</th><th>산행</th><th>항목</th><th>사용처</th><th>결제자</th><th>금액</th></tr>' +
@@ -414,7 +427,7 @@ function mailMonth_(month, to, opt) {
     '<tr><td colspan="6" align="center"><b>합계</b></td><td align="right"><b>' + won(total) + '</b></td></tr></table>' +
     '<p style="color:#666;font-size:12px">Summit 앱에서 보낸 메일이에요. 첨부: 영수증·산행 사진 ' + files.length + '장, 지출 내역(CSV)</p>';
   // 지출 내역 CSV (엑셀에서 열려요)
-  var rows = [['사용일', '산행일', '산', '대표자', '항목', '사용처', '내용', '사용구분', '인원', '결제수단', '결제자', '금액']];
+  var rows = [['사용일', '산행일', '산', '산악대장', '항목', '사용처', '내용', '사용구분', '인원', '결제수단', '결제자', '금액']];
   recs.forEach(function (r) { var t = tmap[r.tripId] || {}; rows.push([r.date, t.date, t.mountain, t.leader, r.category, r.vendor, r.desc, r.usage, r.people, r.payment, r.payer, r.amount]); });
   var csv = '\uFEFF' + rows.map(function (r) { return r.map(function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }).join(','); }).join('\r\n');
   var csvBlob = Utilities.newBlob(csv, 'text/csv', 'Summit_지출_' + month + '.csv');
